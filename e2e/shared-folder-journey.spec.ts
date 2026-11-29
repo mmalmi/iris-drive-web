@@ -7,6 +7,8 @@ import {
   chooseFileAction, flushPendingPublishes, getTestBlossomUrl, openFileMenu, saveTextFile,
 } from './test-utils';
 
+test.use({ trace: 'retain-on-failure' });
+
 test('reader and editor join short native invites, edit across apps, reload and receive role changes', async ({ page, browser, relayUrl }, testInfo) => {
   test.skip(!irisDriveAvailable() && !process.env.IRIS_DRIVE_BIN, 'Native Drive is required for this cross-app journey');
   test.setTimeout(180_000);
@@ -77,11 +79,14 @@ test('reader and editor join short native invites, edit across apps, reload and 
       has: page.getByRole('menuitem', { name: 'Copy text', exact: true }),
       hasNot: page.getByTestId('viewer-edit'),
     });
-    // Applying a new role can remount the viewer and close its menu.
-    await expect.poll(async () => {
-      await openFileMenu(page);
-      return readOnlyMenu.isVisible();
-    }, { timeout: 30_000 }).toBe(true);
+    // A role update can remount the viewer after the menu was opened. Retry the
+    // interaction as well as the role assertion until the new view is ready.
+    await expect(async () => {
+      if (!await page.getByTestId('viewer-menu').isVisible()) {
+        await page.getByTestId('viewer-menu-btn').click({ timeout: 2_000 });
+      }
+      await expect(readOnlyMenu).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
     await expect(page.getByText('Bob updated the picnic plan.', { exact: true })).toBeVisible();
     await readerPage.screenshot({ path: testInfo.outputPath('reader-file.png') });
     runIdriveJson(dirs.alice!, ['shares', 'revoke', share.share_id, reader.profileId]);

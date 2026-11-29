@@ -80,6 +80,12 @@ with tarfile.open(OUT / 'dist.tar.gz', 'w:gz') as archive:
 receipt['distArchiveSHA256'] = sha(OUT / 'dist.tar.gz')
 run('portable', ['node', 'scripts/smoke-files-iris-portable.mjs'])
 run('graph', ['node', 'scripts/check-graph-bootstrap-browser.mjs', '--evidence', str(OUT / 'graph.json')])
+if os.environ.get('DRIVE_CHECK_SCOPE') == 'native':
+    native = run('native', ['pnpm', 'run', 'test:e2e:native-release'])
+    assert re.search(r'\b11 passed\b', native) and not re.search(r'\b[1-9]\d* (?:failed|skipped)\b', native)
+    receipt['nativeProjectGatesPassed'] = True
+    (OUT / 'release.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    raise SystemExit(0)
 if os.environ.get('DRIVE_CHECK_SCOPE') == 'linking':
     run('browser', ['pnpm', 'exec', 'playwright', 'test', 'e2e/user-settings-link-device.spec.ts', '--project=chromium', '--retries=0', '-g', 'already has a Drive account', '--repeat-each=3'])
     raise SystemExit(0)
