@@ -166,7 +166,7 @@ test.describe('recovery phrase', () => {
     const { profileId } = await createDriveProfile(page, 'Pending Trash Recovery');
     await uploadFile(page, 'restore-pending.txt');
     await page.evaluate(async () => {
-      const { getWorkerAdapter } = await import('/src/workerAdapter');
+      const { getWorkerAdapter } = await import('/src/workerAdapter.ts');
       const adapter = getWorkerAdapter()!;
       const state = window as unknown as { releaseRecoveryTrash: () => void; recoveryTrashUploads: number };
       state.recoveryTrashUploads = 0;
