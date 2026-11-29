@@ -127,12 +127,12 @@ test('each device sees how much of the Drive the other holds, and that they are 
     await openStorage(second);
 
     // The first browser added the file: it holds all of the Drive.
-    await expect(row(page, true).getByTestId('device-storage-held')).toHaveText('All files offline', { timeout: 60_000 });
+    await expect(row(page, true).getByTestId('device-storage-held')).toHaveText('Available offline', { timeout: 60_000 });
     await expect(page.getByTestId('device-storage-summary')).toContainText('1 full copy');
     // The second has said how much it holds: not the file it never opened.
     const other = row(page, false);
     await expect(other.getByTestId('device-storage-held')).not.toHaveText('No report yet', { timeout: 90_000 });
-    await expect(other.getByTestId('device-storage-held')).not.toHaveText('All files offline');
+    await expect(other.getByTestId('device-storage-held')).not.toHaveText('Available offline');
     await expect(other).toHaveCSS('border-top-style', 'solid');
     await expect(other).toHaveCSS('border-top-width', '1px');
     await expect(other.getByTestId('device-storage-space')).toBeHidden();
@@ -144,8 +144,8 @@ test('each device sees how much of the Drive the other holds, and that they are 
 
     // On the second, the first holds all of it; the row opens to the folders.
     const first = row(second, false);
-    await expect(first.getByTestId('device-storage-held')).toHaveText('All files offline', { timeout: 90_000 });
-    await expect(row(second, true).getByTestId('device-storage-held')).not.toHaveText('All files offline');
+    await expect(first.getByTestId('device-storage-held')).toHaveText('Available offline', { timeout: 90_000 });
+    await expect(row(second, true).getByTestId('device-storage-held')).not.toHaveText('Available offline');
     await first.getByRole('button').first().click();
     await expect(first.getByTestId('device-storage-sync')).toHaveText('In sync', { timeout: 90_000 });
     await expect(first.getByTestId('device-storage-folders')).toContainText('1 file not in a folder');
@@ -159,9 +159,9 @@ test('each device sees how much of the Drive the other holds, and that they are 
     await second.getByTestId('viewer-back').click();
     await second.goto(`${new URL(second.url()).origin}/#/settings/storage`);
     await second.reload();
-    await expect(row(second, true).getByTestId('device-storage-held')).toHaveText('All files offline', { timeout: 60_000 });
+    await expect(row(second, true).getByTestId('device-storage-held')).toHaveText('Available offline', { timeout: 60_000 });
     await expect(second.getByTestId('device-storage-summary')).toContainText('2 full copies');
-    await expect(row(page, false).getByTestId('device-storage-held')).toHaveText('All files offline', { timeout: 90_000 });
+    await expect(row(page, false).getByTestId('device-storage-held')).toHaveText('Available offline', { timeout: 90_000 });
     await expectStableStorageRows(second);
 
     // In the dark and at phone width, with a row open.

@@ -7,11 +7,10 @@ import { createDriveProfile, prepareFreshSession } from './documents.helpers';
 const MAC_CHROME = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 test.use({ userAgent: MAC_CHROME });
 
-async function deviceNames(page: Page): Promise<string[]> {
+async function expectDeviceNames(page: Page, current: string, other: string): Promise<void> {
   await page.goto(`${new URL(page.url()).origin}/#/settings/user`);
-  const rows = page.getByTestId('user-key-row');
-  await expect(rows).toHaveCount(2, { timeout: 60_000 });
-  return rows.locator('strong').allTextContents();
+  const names = page.getByTestId('user-key-row').locator('strong');
+  await expect(names).toHaveText([`This device · ${current}`, other], { timeout: 60_000 });
 }
 
 async function requestLink(page: Page): Promise<string> {
@@ -60,14 +59,12 @@ test('a second browser of the same kind is numbered on both devices', async ({ p
     await review.getByRole('button', { name: 'Add device' }).click();
     await expect(page.getByTestId('user-key-row')).toHaveCount(2, { timeout: 60_000 });
 
-    const first = await deviceNames(page);
-    expect([...first].sort()).toEqual(['Chrome on macOS', 'Chrome on macOS (2)']);
+    await expectDeviceNames(page, 'Chrome on macOS', 'Chrome on macOS (2)');
     await page.screenshot({ path: testInfo.outputPath('first-device.png') });
 
     await expect.poll(() => second.evaluate(() => JSON.parse(localStorage.getItem('iris:identity:session') ?? 'null')?.profileId ?? null), { timeout: 60_000 })
       .toBe(profileId);
-    const onSecond = await deviceNames(second);
-    expect([...onSecond].sort()).toEqual([...first].sort());
+    await expectDeviceNames(second, 'Chrome on macOS (2)', 'Chrome on macOS');
     await second.screenshot({ path: testInfo.outputPath('second-device.png') });
   } finally {
     await secondContext.close();

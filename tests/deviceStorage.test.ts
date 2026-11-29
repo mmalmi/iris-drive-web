@@ -192,7 +192,7 @@ describe('measuring what a device holds', () => {
 
 describe('what the Storage page says', () => {
   it('says how much a device holds, and how much room it uses', () => {
-    expect(holdingLabel(report({ held_files: 3, held_bytes: 3000 }))).toBe('All files offline');
+    expect(holdingLabel(report({ held_files: 3, held_bytes: 3000 }))).toBe('Available offline');
     expect(holdingLabel(report())).toBe('33% offline');
     expect(holdingLabel(report({ held_bytes: 0, held_files: 0 }))).toBe('No files offline');
     expect(holdingLabel(report({ held_bytes: 1, file_bytes: 1000 }))).toBe('<1% offline');

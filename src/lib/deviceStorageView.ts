@@ -27,7 +27,7 @@ export function holdsAll(report: DeviceStorageReport): boolean {
 /** Local availability of this device’s Drive files. */
 export function holdingLabel(report: DeviceStorageReport): string {
   if (report.files === 0) return report.unread_folders ? 'Storage unavailable' : 'Drive is empty';
-  if (holdsAll(report)) return 'All files offline';
+  if (holdsAll(report)) return 'Available offline';
   if (report.held_bytes === 0) return report.held_files > 0 ? 'Some files offline' : 'No files offline';
   const share = Math.floor((report.held_bytes / Math.max(1, report.file_bytes)) * 100);
   if (share >= 100) return 'Partial copy';

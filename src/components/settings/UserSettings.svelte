@@ -47,8 +47,9 @@
 
   // Two devices of one kind are told apart: "Chrome on macOS" and "Chrome on macOS (2)".
   // A recovery phrase is not a device: it has its own section.
-  let keys = $derived<UserSettingsKey[]>(projection
-    ? distinctDeviceLabels(Object.values(projection.active_facets)
+  let keys = $derived.by((): UserSettingsKey[] => {
+    if (!projection) return [];
+    const devices = Object.values(projection.active_facets)
       .filter((facet) => !facet.purposes?.includes('recovery_phrase'))
       .map((facet) => ({
         pubkey: facet.pubkey,
@@ -58,8 +59,12 @@
         addedAt: facet.added_at,
         current: facet.pubkey === session?.appKeyPubkey,
         online: facet.pubkey === session?.appKeyPubkey || connectedDevicePubkeys.has(facet.pubkey),
-      })))
-    : []);
+      }));
+    return distinctDeviceLabels(devices).map((key) => {
+      if (!key.current || !key.label || key.label.toLowerCase() === 'this device') return key;
+      return { ...key, label: `This device · ${key.label}` };
+    });
+  });
 
   onMount(() => {
     let cancelled = false;
