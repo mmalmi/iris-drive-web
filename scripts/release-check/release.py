@@ -69,6 +69,7 @@ run('verify-htree', ['node', 'scripts/verify-htree-cli.mjs'])
 run('lint', ['pnpm', 'run', 'lint'])
 run('check', ['pnpm', 'run', 'check'])
 run('unit', ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=2', '--reporter=json', '--outputFile=' + str(OUT / 'unit.json')])
+run('recovery-trash-regression', ['python3', 'scripts/release-check/recovery-trash-regression.py'])
 run('build', ['pnpm', 'run', 'build'])
 dist_manifest = [{'path': str(p.relative_to('dist')), 'sha256': sha(p), 'bytes': p.stat().st_size}
                  for p in sorted(pathlib.Path('dist').rglob('*')) if p.is_file()]

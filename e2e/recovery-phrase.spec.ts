@@ -23,7 +23,7 @@ async function uploadFile(page: Page, name: string): Promise<void> {
 }
 
 /** Makes a recovery phrase in Settings and returns its words. */
-async function createRecoveryPhrase(page: Page, screenshot?: (name: string) => Promise<void>, waitForSaved = true): Promise<string[]> {
+async function createRecoveryPhrase(page: Page, screenshot?: (name: string) => Promise<void>, waitForSaved = true, waitForAdded = true): Promise<string[]> {
   const section = page.getByTestId('recovery-phrase-settings');
   await section.getByTestId('create-recovery-phrase').click();
   const words = await section.getByTestId('recovery-phrase-word').allTextContents();
@@ -46,6 +46,7 @@ async function createRecoveryPhrase(page: Page, screenshot?: (name: string) => P
   await inputs.nth(0).fill(` ${words[positions[0]].toUpperCase()} `);
   await expect(add).toBeEnabled();
   await add.click();
+  if (!waitForAdded) return words;
   await expect(section.getByTestId('recovery-phrase-status')).toContainText('Recovery phrase added on', { timeout: 30_000 });
   // The page asks us to stay until the recovery record and wrapped files are saved.
   if (waitForSaved) {
@@ -159,6 +160,61 @@ test.describe('recovery phrase', () => {
     } finally { await fresh.close(); }
   });
 
+  test('waits for pending private Trash before saying the recovery phrase is saved', async ({ page, browser, relayUrl }) => {
+    test.setTimeout(240_000);
+    await prepareFreshSession(page, relayUrl);
+    const { profileId } = await createDriveProfile(page, 'Pending Trash Recovery');
+    await uploadFile(page, 'restore-pending.txt');
+    await page.evaluate(async () => {
+      const { getWorkerAdapter } = await import('/src/workerAdapter');
+      const adapter = getWorkerAdapter()!;
+      const state = window as unknown as { releaseRecoveryTrash: () => void; recoveryTrashUploads: number };
+      state.recoveryTrashUploads = 0;
+      const held = new Promise<void>(resolve => { state.releaseRecoveryTrash = resolve; });
+      const push = adapter.pushToBlossom.bind(adapter);
+      adapter.pushToBlossom = async (...args) => {
+        if (args[2] === 'trash') { state.recoveryTrashUploads += 1; await held; }
+        return push(...args);
+      };
+    });
+    await (await openRowMenu(page, 'restore-pending.txt')).getByRole('menuitem', { name: 'Delete' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Deleted “restore-pending.txt”' })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { recoveryTrashUploads: number }).recoveryTrashUploads)).toBeGreaterThan(0);
+    await page.goto(`${new URL(page.url()).origin}/#/settings/account/recovery`);
+    let words: string[] = [];
+    try {
+      words = await createRecoveryPhrase(page, undefined, false, false);
+      // Keep only the Trash upload held. This bounded negative-observation window
+      // lets the local relay acknowledge the phrase/main while Trash is unavailable.
+      const until = Date.now() + 5_000;
+      await expect.poll(() => Date.now(), { intervals: [250], timeout: 8_000 }).toBeGreaterThan(until);
+      await expect(page.getByTestId('recovery-phrase-saved')).toHaveCount(0, { timeout: 1_000 });
+    } finally {
+      await page.evaluate(() => (window as unknown as { releaseRecoveryTrash: () => void }).releaseRecoveryTrash());
+    }
+    await expect(page.getByTestId('recovery-phrase-saved')).toBeVisible({ timeout: 90_000 });
+    await page.close();
+    const fresh = await browser.newContext();
+    try {
+      const other = await fresh.newPage();
+      await prepareFreshSession(other, relayUrl);
+      await other.goto(`${new URL(other.url()).origin}/#/users/existing`);
+      await other.getByRole('button', { name: 'Recovery phrase' }).click();
+      await other.getByLabel('Recovery phrase').fill(words.join(' '));
+      await other.getByRole('button', { name: 'Continue', exact: true }).click();
+      await expect(other).toHaveURL(new RegExp(`#/${profileId}/main`), { timeout: 60_000 });
+      await other.evaluate(() => { location.hash = '/trash'; });
+      const restore = other.getByRole('button', { name: 'Restore restore-pending.txt', exact: true });
+      await expect(restore).toBeVisible({ timeout: 60_000 });
+      await restore.click();
+      await expect(restore).toHaveCount(0);
+      await other.evaluate(id => { location.hash = '/' + id + '/main'; }, profileId);
+      await expect(fileRow(other, 'restore-pending.txt')).toBeVisible();
+      await fileRow(other, 'restore-pending.txt').getByRole('link').dblclick();
+      await expect(other.locator('pre')).toContainText('kept safe ');
+    } finally { await fresh.close(); }
+  });
+
   test('made in Settings, it signs a fresh browser in to the same Drive', async ({ page, browser, relayUrl }, testInfo) => {
     test.setTimeout(300_000);
     await prepareFreshSession(page, relayUrl);
@@ -223,7 +279,9 @@ test.describe('recovery phrase', () => {
     const device = await page.evaluate(() => (window as unknown as { __nostrStore: { getState: () => { pubkey: string } } }).__nostrStore.getState().pubkey);
 
     await page.goto(`${new URL(page.url()).origin}/#/settings/account/recovery`);
+    const recoveryStarted = Date.now();
     const phrase = (await createRecoveryPhrase(page)).join(' ');
+    const phraseSavedMs = Date.now() - recoveryStarted;
     const recoveryKey = getPublicKey(privateKeyFromSeedWords(phrase));
 
     // The page says when the phrase is safe; the relays then hold this device's
@@ -234,6 +292,7 @@ test.describe('recovery phrase', () => {
     await expect.poll(async () => (await rootWraps(relayUrl, device, trashTag)).some(wraps => wraps.includes(recoveryKey))).toBe(true);
     await page.close();
 
+    const coldStarted = Date.now();
     const fresh = await browser.newContext();
     try {
       const other = await fresh.newPage();
@@ -257,6 +316,13 @@ test.describe('recovery phrase', () => {
       await expect(restore).toHaveCount(0);
       await other.evaluate(id => { location.hash = '/' + id + '/main'; }, profileId);
       await expect(fileRow(other, 'restore-this.txt')).toBeVisible();
+      if (process.env.DRIVE_RECOVERY_METRICS) {
+        const { appendFileSync } = await import('node:fs');
+        appendFileSync(process.env.DRIVE_RECOVERY_METRICS, JSON.stringify({
+          label: process.env.DRIVE_RECOVERY_LABEL, phraseSavedMs,
+          coldFilesAndTrashRestoreMs: Date.now() - coldStarted,
+        }) + '\n');
+      }
     } finally {
       await fresh.close();
     }

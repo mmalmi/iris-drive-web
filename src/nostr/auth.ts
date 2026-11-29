@@ -1049,7 +1049,17 @@ export async function removeDriveProfileAppKeyWithAdmin(
  * the roster this device holds and reaches relays in the background.
  */
 export async function addDriveRecoveryPhrase(recoveryPhrase: string): Promise<NostrIdentitySession> {
+  const before = requireActiveDriveIdentitySession();
+  requireCurrentDriveAdmin(before);
+  // Private Trash may still be queued while My Drive already reflects a deletion.
+  // Finish the same handoff used for device approval before the new phrase's
+  // Saved check snapshots the roots that must be wrapped for it.
+  const { handPrivateTrashToDevice } = await import('../drive/privateTrashSync');
+  await handPrivateTrashToDevice(before.profileId);
   const session = requireActiveDriveIdentitySession();
+  if (session.profileId !== before.profileId || session.appKeyPubkey !== before.appKeyPubkey) {
+    throw new Error('The active Drive user changed while preparing recovery');
+  }
   requireCurrentDriveAdmin(session);
   if (!secretKey) throw new Error('No active Drive AppKey secret');
   const rosterOps = [...session.rosterOps];
