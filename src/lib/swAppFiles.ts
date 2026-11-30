@@ -22,6 +22,26 @@ export function appFileUrls(manifest: readonly ManifestEntry[], scope: string): 
   return new Set(manifest.filter(isAppFile).map(entry => new URL(entryUrl(entry), scope).href));
 }
 
+/** A first visit can download an editor chunk before the worker controls its page. */
+export async function fetchWithOfflineAppFile(
+  request: Request,
+  appFiles: ReadonlySet<string>,
+  fetchFile: typeof fetch = fetch,
+): Promise<Response> {
+  try {
+    return await fetchFile(request);
+  } catch (error) {
+    if (request.method !== 'GET' || !appFiles.has(request.url)
+      || !/-[\w-]{8}\.(?:js|css)$/.test(new URL(request.url).pathname)) throw error;
+
+    // The browser's HTTP cache can still contain the exact content-named file.
+    // This read cannot contact the network or follow a cross-origin redirect.
+    const cached = await fetchFile(request, { cache: 'only-if-cached', mode: 'same-origin', redirect: 'error' });
+    if (cached.ok) return cached;
+    throw error;
+  }
+}
+
 /** Removes the files of earlier versions of the app. */
 export async function dropOldAppFiles(cache: FileCache, appFiles: Set<string>): Promise<void> {
   for (const request of await cache.keys()) {

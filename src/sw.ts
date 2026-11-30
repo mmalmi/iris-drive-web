@@ -21,7 +21,7 @@ import { createSwFileBridge } from './lib/swFileBridge';
 import { getCachedHtreeMedia, serveHtreeMedia } from './lib/swHtreeMediaCache';
 import { guessMimeType } from './lib/swMime';
 import { addCORPHeader, addCrossOriginHeaders, addHtreeSecurityHeaders } from './lib/swResponseHeaders';
-import { APP_FILES_CACHE, appFileUrls, dropOldAppFiles, isAppFile, keepAppFiles } from './lib/swAppFiles';
+import { APP_FILES_CACHE, appFileUrls, dropOldAppFiles, fetchWithOfflineAppFile, isAppFile, keepAppFiles } from './lib/swAppFiles';
 
 declare let self: ServiceWorkerGlobalScope;
 
@@ -127,15 +127,16 @@ async function createNhashFileResponse(
   });
 }
 
-async function fetchSameOriginWithCache(request: Request): Promise<Response> {
+async function fetchSameOriginWithCache(event: FetchEvent): Promise<Response> {
+  const { request } = event;
   const cached = await matchPrecache(request) ?? await caches.match(request);
   if (cached) {
     return cached;
   }
-  const response = await fetch(request);
+  const response = await fetchWithOfflineAppFile(request, appFiles);
   if (response.ok && appFiles.has(request.url)) {
     const copy = response.clone();
-    void caches.open(APP_FILES_CACHE).then(cache => cache.put(request.url, copy)).catch(() => undefined);
+    event.waitUntil(caches.open(APP_FILES_CACHE).then(cache => cache.put(request.url, copy)).catch(() => undefined));
   }
   return response;
 }
@@ -191,7 +192,7 @@ self.addEventListener('fetch', (event: FetchEvent) => {
     if (!shouldInterceptHtreeRequestForWorker(rawPath, clientKey, rangeHeader, requestDestination)) {
       event.respondWith(
         getCachedHtreeMedia(event.request).then(cached => (
-          cached ? addHtreeSecurityHeaders(cached) : fetchSameOriginWithCache(event.request)
+          cached ? addHtreeSecurityHeaders(cached) : fetchSameOriginWithCache(event)
         )),
       );
       return;
@@ -253,11 +254,11 @@ self.addEventListener('fetch', (event: FetchEvent) => {
     }
 
     if (mode === 'subresource-corp') {
-      event.respondWith(fetchSameOriginWithCache(event.request).then(addCORPHeader));
+      event.respondWith(fetchSameOriginWithCache(event).then(addCORPHeader));
       return;
     }
 
-    event.respondWith(fetchSameOriginWithCache(event.request));
+    event.respondWith(fetchSameOriginWithCache(event));
   }
 });
 
