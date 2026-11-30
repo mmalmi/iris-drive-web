@@ -7,12 +7,12 @@
  * saving, keeping tabs in step, attachments, sharing and deleting are the
  * same for every kind and live here.
  */
-import { fromStore, get } from 'svelte/store';
+import { derived, fromStore, get } from 'svelte/store';
 import { SvelteMap } from 'svelte/reactivity';
 import * as Y from 'yjs';
 import { LinkType, nhashEncode, toHex } from '@hashtree/core';
 import type { CID, TreeEntry } from '@hashtree/core';
-import { getTree } from '../../store';
+import { appStore, getTree } from '../../store';
 import { routeStore, getTreeRootSync, treeRootStore } from '../../stores';
 import { open as openShareModal } from '../../components/Modals/ShareModal.svelte';
 import { acceptedShares } from '../../drive/shareLibrary';
@@ -47,6 +47,7 @@ const SAVE_IDLE_MS = 800;
 const SAVE_MAX_WAIT_MS = 4000;
 // About half a minute of looking for the document before saying it is not there.
 const MAX_MISSED_LOADS = 60;
+const connectedToDrive = derived([nostrStore, appStore], ([nostr, app]) => nostr.connectedRelays > 0 || app.peerCount > 0);
 // An edit seen live is stored here too when its writer has not stored it by then.
 const KEEP_LIVE_AFTER_MS = 30_000;
 
@@ -101,7 +102,9 @@ export class DriveDocument {
   unavailable = $state(false);
   offline = $state(false);
   get unavailableMessage(): string {
-    return this.offline ? 'This document is unavailable offline. Connect to open it.' : 'This document is still loading. Check your connection to get the saved changes.';
+    return this.offline || !this.#connected.current
+      ? 'This document is unavailable offline. Connect to open it.'
+      : 'This document is still loading. Check your connection to get the saved changes.';
   }
   /**
    * True when the document was deleted elsewhere while open here. Nothing
@@ -120,6 +123,7 @@ export class DriveDocument {
   /** Who else has the document open, and where they are in it. */
   readonly presence = new LivePresence(this.ydoc, ownPresenceUser());
 
+  readonly #connected = fromStore(connectedToDrive);
   readonly #route = fromStore(routeStore);
   readonly #nostr = fromStore<NostrState>(nostrStore);
   readonly #shares = fromStore(acceptedShares);
@@ -162,6 +166,7 @@ export class DriveDocument {
   #session: DocumentSession | undefined;
   #disconnectTabs: (() => void) | undefined;
   #unsubscribeRoot: (() => void) | undefined;
+  #unsubscribeConnectivity: (() => void) | undefined;
   #isSaver = false;
   #saveTimer: ReturnType<typeof setTimeout> | undefined;
   #firstUnsavedAt = 0;
@@ -298,6 +303,13 @@ export class DriveDocument {
     });
     first = false;
 
+    let connected = get(connectedToDrive);
+    this.#unsubscribeConnectivity = connectedToDrive.subscribe(next => {
+      const reconnected = !connected && next;
+      connected = next;
+      if (reconnected && this.loading) this.#connectionChanged();
+    });
+
     await new Promise<void>((resolve) => {
       this.#documentFound = resolve;
       this.#connectionChanged();
@@ -372,6 +384,7 @@ export class DriveDocument {
     window.removeEventListener('pagehide', this.#saveBeforeLeaving);
     window.removeEventListener('beforeunload', this.#handleBeforeUnload);
     this.#unsubscribeRoot?.();
+    this.#unsubscribeConnectivity?.();
     this.#disconnectTabs?.();
     // The last save may still be reading the document.
     const session = this.#session;
@@ -747,8 +760,8 @@ export class DriveDocument {
         this.#missedLoads += 1;
         this.#retryLoadTimer = setTimeout(() => void this.#loadStored(this.#currentRoot()), 500);
       } else if (this.loading) {
-        this.missing = absent;
-        this.unavailable = !absent;
+        this.missing = absent && get(connectedToDrive);
+        this.unavailable = !this.missing;
       }
     });
     return this.#loadQueue;
