@@ -9,6 +9,7 @@ import { getTreeRootSync, waitForTreeRoot, subscribeToTreeRoot } from '../stores
 import { acceptedShares } from './shareLibrary';
 import { freeName } from '../lib/driveClipboard';
 import { changeDriveRoot } from './driveRootChange';
+import { sharedDirectoryRemovalMessage } from './sharePeople';
 import { activeShareScope } from './shareScope';
 import { projectNostrIdentityRoster, KIND_DRIVE_ROOT } from './protocol';
 import { projectSharedFolderKeys } from './protocolShareSnapshot';
@@ -65,8 +66,6 @@ function active(account: string, shareId: string) {
   return { share, key, session, own, facets: projectSharedFolderKeys(share.record.folder).active_facets };
 }
 
-const unknownOwner = 'This shared item must stay in its folder until its file owner can recover it.';
-
 /** Reserve all requests before committing the batch. If interrupted, a request can act only on its exact saved entry. */
 export async function removeSharedFiles(
   account: string,
@@ -95,7 +94,10 @@ export async function removeSharedFiles(
         const entry = await resolveEntry(tree, root, path);
         if (!entry) throw new Error('The selection changed before it could be removed');
         const claim = readFileOwner(entry, share.record.folder);
-        if (!claim) throw new Error(unknownOwner);
+        if (!claim) {
+          if (entry.type === LinkType.Dir) throw new Error(sharedDirectoryRemovalMessage(name));
+          throw new Error(`Can’t remove “${name}”. Drive can’t verify who should receive the recovery copy. You can still download the file.`);
+        }
         const pending = currentReturn(share.record.folder, path, entry);
         if (pending && pending.event.pubkey !== getPublicKey(key)) continue;
         requests.push({ path, entry, request: pending?.event ?? requestFileReturn(claim, entry.cid, path, key, seen) });

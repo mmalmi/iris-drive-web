@@ -103,7 +103,7 @@ test('trip collaborators edit while a reader reconnects and a shared file with u
     await page.goto(folderUrl);
     await openListedFile(page, 'Plan.txt');
     await chooseFileAction(page, 'viewer-delete');
-    await expect(page.getByText('This shared item must stay in its folder until its file owner can recover it.', { exact: false })).toBeVisible();
+    await expect(page.getByText('Can’t remove “Plan.txt”. Drive can’t verify who should receive the recovery copy. You can still download the file.', { exact: false })).toBeVisible();
     await waitForSharedFolderPublished(page, share.share_id, { has: ['Packing final.txt'] });
     await readerPage.goto(folderUrl);
     await expect(readerPage.getByRole('link', { name: /^Plan\.txt\b/ })).toBeVisible();

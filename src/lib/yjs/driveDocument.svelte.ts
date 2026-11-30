@@ -101,7 +101,7 @@ export class DriveDocument {
   unavailable = $state(false);
   offline = $state(false);
   get unavailableMessage(): string {
-    return this.offline ? 'This document is unavailable offline. Connect to open it.' : 'Waiting for the document’s saved changes.';
+    return this.offline ? 'This document is unavailable offline. Connect to open it.' : 'This document is still loading. Check your connection to get the saved changes.';
   }
   /**
    * True when the document was deleted elsewhere while open here. Nothing
@@ -170,12 +170,12 @@ export class DriveDocument {
   #retryLoadTimer: ReturnType<typeof setTimeout> | undefined;
   #missedLoads = 0;
   #readController = new AbortController();
-  #offlineNotice: ReturnType<typeof setTimeout> | undefined;
+  #loadingNotice: ReturnType<typeof setTimeout> | undefined;
   #connectionChanged = () => {
     this.offline = !navigator.onLine;
-    clearTimeout(this.#offlineNotice);
-    if (this.offline && this.loading) {
-      this.#offlineNotice = setTimeout(() => { if (this.loading) this.unavailable = true; }, 1000);
+    clearTimeout(this.#loadingNotice);
+    if (this.loading) {
+      this.#loadingNotice = setTimeout(() => { if (this.loading) this.unavailable = true; }, this.offline ? 1000 : 5000);
     }
     this.#readController.abort();
     this.#readController = new AbortController();
@@ -359,7 +359,7 @@ export class DriveDocument {
     this.#destroyed = true;
     this.#readController.abort();
     this.#documentFound();
-    clearTimeout(this.#offlineNotice);
+    clearTimeout(this.#loadingNotice);
     window.removeEventListener('online', this.#connectionChanged);
     window.removeEventListener('offline', this.#connectionChanged);
     this.#saveBeforeLeaving();

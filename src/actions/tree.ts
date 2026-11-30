@@ -18,7 +18,6 @@ import { activeShareScope } from '../drive/shareScope';
 import { captureRouteWriteGuard } from '../lib/routeWriteGuard';
 import { get } from 'svelte/store';
 import { withDriveRootLock } from '../lib/driveRootTabs';
-import { waitForTreeRoot } from '../stores/treeRoot';
 import { sameCid } from '../drive/profileDrivePathKindMetadata';
 import { acceptedShares } from '../drive/shareLibrary';
 import { linkShares } from '../drive/linkShares';
@@ -186,8 +185,9 @@ export async function createDocument(title: string, kind: DocumentKind = 'docume
   const tree = getTree();
   const requested = documentFolderName(title, kind);
   // A new profile creates its main root during setup. A returning device may still be loading an existing one.
-  if (!getCurrentRootCid() && !await waitForTreeRoot(scope, treeName, 5000)) {
-    throw new Error('The folder is not available yet. Open it before creating a document.');
+  if (!getCurrentRootCid()) {
+    const { waitForTreeRoot } = await import('../stores/treeRoot');
+    if (!await waitForTreeRoot(scope, treeName, 5000)) throw new Error('The folder is not available yet. Open it before creating a document.');
   }
   return inTurn(() => withDriveRootLock(scope, treeName, async () => {
     if (!isCurrent()) return null;

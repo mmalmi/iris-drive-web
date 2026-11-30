@@ -106,7 +106,7 @@ export function createItemAccessLookup(
   };
   const atPath = (record: AcceptedShareRecord, inner: string[], profile: string) => {
     const people = accessForShare(record);
-    const directDocument = inner.length === 1 && isDocumentFolderName(inner[0]) && record.folder.source_path.split('/').at(-1) === inner[0];
+    const directDocument = inner.length === 1 && isDocumentFolderName(inner[0]) && record.folder.source_path?.split('/').at(-1) === inner[0];
     const access = inner.length && !directDocument ? { ...people, inherited: true } : people;
     return withLink(access, shareLinkCovering(record, inner, profile, links));
   };

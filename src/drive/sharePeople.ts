@@ -17,6 +17,12 @@ export type SharePeopleTarget =
    */
   | { kind: 'share'; shareId: NostrIdentityId; doc?: string; docPath?: string[] };
 
+/** Shared directories have no individual file-owner receipt that could recover the whole directory. */
+export function sharedDirectoryRemovalMessage(name: string): string {
+  if (isDocumentFolderName(name)) return `Can’t move “${documentTitle(name)}” to Trash. Drive can’t save a recovery copy of a shared document yet. Open Share to review access.`;
+  return `Can’t move “${name}” to Trash as a shared folder. Open it to remove individual files so their owners keep a copy.`;
+}
+
 /** The shared folder this profile owns at a path of its own Drive, or that contains the path. */
 export function ownedShareAtPath(
   path: string[],

@@ -75,6 +75,13 @@ test.describe('sharing from the browser', () => {
       await expect(documentBody(guest)).toContainText('Owner replied.', { timeout: 90_000 });
       await expect(documentBody(guest)).toContainText('Guest added this.');
       await guest.screenshot({ path: testInfo.outputPath('guest-editing.png') });
+      // A document cannot use the single-file recovery receipt. Its editor remains usable after a refused removal.
+      await page.getByTestId('document-delete').click();
+      await expect(page.getByText(/Can’t move “Plan” to Trash.*shared document/)).toBeVisible();
+      await typeInDocument(page, ' Still here.');
+      await expectSaved(page);
+      await expect(documentBody(guest)).toContainText('Still here.');
+
       // Each sees who else can open it: the owner who joined and that the link lets more join, the guest that it is shared.
       await expect(page.getByTestId('access-badge')).toHaveAttribute('title', 'Shared with 1 person. People with the invite link can join', { timeout: 30_000 });
       await expect(guest.getByTestId('access-badge')).toHaveAttribute('data-access', 'people');

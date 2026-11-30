@@ -27,6 +27,7 @@ import { freeName } from '../lib/driveClipboard';
 import { documentTitle, isDocumentFolderName } from '../lib/documentNames';
 import { toast } from '../stores/toast';
 import { changeDriveRoot } from '../drive/driveRootChange';
+import { ownedShareAtPath, sharedDirectoryRemovalMessage } from '../drive/sharePeople';
 import { linkSubjectAt } from '../drive/linkShares';
 import { acceptedShares, type AcceptedShareRecord } from '../drive/shareLibrary';
 import { get } from 'svelte/store';
@@ -171,19 +172,23 @@ export async function deleteEntries(names: string[], parentPath: string[] = getC
   const privateSync = profile ? await import('../drive/privateTrashSync') : null;
   const { canEncodeTrashPath } = await import('../drive/privateTrashTree');
   if (profile && treeName === 'main') {
-    const { ownedShareAtPath } = await import('../drive/sharePeople');
     const mount = scope === account ? ownedShareAtPath(parentPath, account, get(acceptedShares)) : null;
     if (scope !== account || mount) {
       const { removeSharedFiles } = await import('../drive/sharedFileReturn');
       await removeSharedFiles(account, mount?.record.share_id ?? scope, mount?.rest ?? parentPath, names);
-      toast.info('Removal requested. The file stays here until its owner has a copy.');
+      const item = names.length === 1 ? `“${names[0]}”` : 'the selected files';
+      toast.info(`Removal requested for ${item}. Keep Drive connected so each owner’s device can confirm its recovery copy.`);
       return;
     }
   }
   const checkSource = () => {
-    if (privateSync && treeName === 'main' && (scope !== account
-      || names.some(name => !privateSync.isUnsharedTrashPath(account, [...parentPath, name])))) {
-      throw new Error('This shared item must stay in its folder until its file owner can recover it.');
+    if (!privateSync || treeName !== 'main') return;
+    for (const name of names) {
+      const path = [...parentPath, name];
+      if (scope === account && privateSync.isUnsharedTrashPath(account, path)) continue;
+      const shared = ownedShareAtPath(path, account, get(acceptedShares));
+      if (shared) throw new Error(sharedDirectoryRemovalMessage(name));
+      throw new Error(`Can’t move “${name}” to Trash because it contains a shared item. Open the folder to remove individual items.`);
     }
   };
   checkSource();
