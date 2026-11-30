@@ -3,7 +3,7 @@
    * ZIP file preview component
    * Shows contents of a ZIP file and allows extraction to current dir or subdirectory
    */
-  import { unzipSync } from 'fflate';
+  import { getArchiveFileList } from '../../utils/compression';
   import { open as openExtractModal, type ArchiveFileInfo } from '../Modals/ExtractModal.svelte';
   import { fileIcon } from '../../lib/fileIcon';
 
@@ -27,34 +27,22 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
-  // Parse ZIP contents
+  // Parse ZIP contents from central directory without decompressing entries
   let error = $state<string | null>(null);
   let entries = $state<ZipEntry[]>([]);
   let totalSize = $state(0);
-  let unzipped = $state<Record<string, Uint8Array> | null>(null);
+  let archiveFiles = $state<ArchiveFileInfo[]>([]);
+  let commonRoot = $state<string | null>(null);
 
   $effect(() => {
     try {
-      const result = unzipSync(data);
-      const parsedEntries: ZipEntry[] = [];
-      let size = 0;
-
-      for (const [name, content] of Object.entries(result)) {
-        // Skip Mac OS X metadata
-        if (name.startsWith('__MACOSX/') || name.endsWith('.DS_Store')) {
-          continue;
-        }
-
-        const isDirectory = name.endsWith('/') || content.length === 0;
-        if (!isDirectory) {
-          parsedEntries.push({
-            name: name.replace(/\/$/, ''),
-            size: content.length,
-            isDirectory: false,
-          });
-          size += content.length;
-        }
-      }
+      const info = getArchiveFileList(data);
+      const parsedEntries: ZipEntry[] = info.files.map((file) => ({
+        name: file.name,
+        size: file.size,
+        isDirectory: false,
+      }));
+      const size = parsedEntries.reduce((sum, entry) => sum + entry.size, 0);
 
       // Sort entries: directories first, then alphabetically
       parsedEntries.sort((a, b) => {
@@ -66,37 +54,23 @@
 
       entries = parsedEntries;
       totalSize = size;
-      unzipped = result;
+      archiveFiles = info.files;
+      commonRoot = info.commonRoot;
       error = null;
     } catch {
       error = 'Failed to read ZIP file';
       entries = [];
       totalSize = 0;
-      unzipped = null;
+      archiveFiles = [];
+      commonRoot = null;
     }
   });
 
   function handleExtract() {
-    if (!unzipped) return;
-
-    // Convert to ArchiveFileInfo format (just name and size for display)
-    const archiveFiles: ArchiveFileInfo[] = [];
-    for (const [name, content] of Object.entries(unzipped)) {
-      // Skip Mac OS X metadata and directories
-      if (name.startsWith('__MACOSX/') || name.endsWith('.DS_Store')) {
-        continue;
-      }
-      if (name.endsWith('/') || content.length === 0) {
-        continue;
-      }
-      archiveFiles.push({
-        name,
-        size: content.length,
-      });
-    }
+    if (archiveFiles.length === 0) return;
 
     // Open extract modal with the archive data
-    openExtractModal({ archiveName: filename, files: archiveFiles, archiveData: data, commonRoot: null });
+    openExtractModal({ archiveName: filename, files: archiveFiles, archiveData: data, commonRoot });
   }
 </script>
 

@@ -50,7 +50,10 @@
   /** Shows an attachment once this browser knows where it is; until then the image stays empty. */
   function resolveImageSrc(img: HTMLImageElement): void {
     const filename = attachmentFilename(img.getAttribute('src')) ?? img.dataset.attachment ?? null;
-    if (!filename) return;
+    if (!filename) {
+      if (img.hasAttribute('src')) img.removeAttribute('src');
+      return;
+    }
     img.dataset.attachment = filename;
     const url = drive.attachmentUrls.get(filename);
     if (url && img.getAttribute('src') !== url) img.src = url;

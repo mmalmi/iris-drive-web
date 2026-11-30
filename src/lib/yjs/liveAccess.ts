@@ -132,7 +132,10 @@ export function driveLiveAccess(
   const secrets = epochSecrets('drive', projection.secret_epochs, deviceKey, deviceSecretKey);
   if (!secrets) return null;
   const devices = new Map<string, LiveDevice>();
-  for (const key of Object.keys(projection.active_facets)) devices.set(key, { id: profileId, ...own, canEdit: true });
+  for (const [key, facet] of Object.entries(projection.active_facets)) {
+    if (!facet.purposes?.includes('app_key')) continue;
+    devices.set(key, { id: profileId, ...own, canEdit: Boolean(facet.capabilities?.can_write_roots) });
+  }
   return { kind: 'drive', secrets, devices };
 }
 

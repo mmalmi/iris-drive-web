@@ -54,26 +54,36 @@ export function createCommentsStore(ydoc: Y.Doc): CommentsStore {
   // Convert Yjs data to CommentThread
   function yMapToThread(ythread: Y.Map<unknown>): CommentThread {
     const comments: CommentReply[] = [];
-    const ycommentsList = ythread.get('comments') as Y.Array<Y.Map<unknown>> | undefined;
+    const ycommentsList = ythread.get('comments');
 
-    if (ycommentsList) {
-      ycommentsList.forEach((ycomment: Y.Map<unknown>) => {
+    if (ycommentsList instanceof Y.Array) {
+      ycommentsList.forEach((ycomment: unknown) => {
+        if (!(ycomment instanceof Y.Map)) return;
+        const id = ycomment.get('id');
+        const content = ycomment.get('content');
+        const authorNpub = ycomment.get('authorNpub');
+        const createdAt = ycomment.get('createdAt');
+        if (typeof id !== 'string' || typeof content !== 'string') return;
         comments.push({
-          id: ycomment.get('id') as string,
-          content: ycomment.get('content') as string,
-          authorNpub: ycomment.get('authorNpub') as string,
-          createdAt: ycomment.get('createdAt') as number,
+          id,
+          content,
+          authorNpub: typeof authorNpub === 'string' ? authorNpub : '',
+          createdAt: typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : 0,
         });
       });
     }
 
+    const id = ythread.get('id');
+    const quotedText = ythread.get('quotedText');
+    const createdAt = ythread.get('createdAt');
+    const updatedAt = ythread.get('updatedAt');
     return {
-      id: ythread.get('id') as string,
-      quotedText: ythread.get('quotedText') as string,
-      resolved: ythread.get('resolved') as boolean || false,
+      id: typeof id === 'string' ? id : '',
+      quotedText: typeof quotedText === 'string' ? quotedText : '',
+      resolved: ythread.get('resolved') === true,
       comments,
-      createdAt: ythread.get('createdAt') as number,
-      updatedAt: ythread.get('updatedAt') as number,
+      createdAt: typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : 0,
+      updatedAt: typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : 0,
     };
   }
 

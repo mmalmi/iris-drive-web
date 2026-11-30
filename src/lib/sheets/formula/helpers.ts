@@ -92,31 +92,94 @@ export function flatten(args: Value[]): Scalar[] {
   return out;
 }
 
-function wildcardPattern(pattern: string): RegExp {
-  let source = '';
-  for (let i = 0; i < pattern.length; i += 1) {
-    const char = pattern[i];
-    if (char === '~' && i + 1 < pattern.length) {
+export type WildcardToken = { kind: 'star' } | { kind: 'any' } | { kind: 'lit'; char: string };
+
+/** Compiles an Excel-style wildcard pattern (*, ?, ~ escape) into case-folded linear tokens. */
+export function parseWildcardTokens(pattern: string): WildcardToken[] {
+  const lower = pattern.toLowerCase();
+  const tokens: WildcardToken[] = [];
+  for (let i = 0; i < lower.length; i += 1) {
+    const char = lower[i];
+    if (char === '~' && i + 1 < lower.length) {
       i += 1;
-      source += pattern[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      tokens.push({ kind: 'lit', char: lower[i] });
     } else if (char === '*') {
-      source += '.*';
+      if (tokens[tokens.length - 1]?.kind !== 'star') tokens.push({ kind: 'star' });
     } else if (char === '?') {
-      source += '.';
+      tokens.push({ kind: 'any' });
     } else {
-      source += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      tokens.push({ kind: 'lit', char });
     }
   }
-  return new RegExp(`^${source}$`, 'is');
+  return tokens;
 }
 
 export function hasWildcard(pattern: string): boolean {
   return /[*?~]/.test(pattern);
 }
 
+/** Polynomial-time wildcard full-string matcher (avoids RegExp catastrophic backtracking). */
 export function wildcardMatcher(pattern: string): (candidate: string) => boolean {
-  const expression = wildcardPattern(pattern);
-  return candidate => expression.test(candidate);
+  const tokens = parseWildcardTokens(pattern);
+  return (candidate: string) => {
+    const text = candidate.toLowerCase();
+    let ti = 0;
+    let si = 0;
+    let starTi = -1;
+    let starSi = -1;
+    while (si < text.length) {
+      const tok = tokens[ti];
+      if (tok && (tok.kind === 'any' || (tok.kind === 'lit' && tok.char === text[si]))) {
+        ti += 1;
+        si += 1;
+      } else if (tok && tok.kind === 'star') {
+        starTi = ti;
+        starSi = si;
+        ti += 1;
+      } else if (starTi !== -1) {
+        ti = starTi + 1;
+        starSi += 1;
+        si = starSi;
+      } else {
+        return false;
+      }
+    }
+    while (ti < tokens.length && tokens[ti].kind === 'star') ti += 1;
+    return ti === tokens.length;
+  };
+}
+
+/** Polynomial-time wildcard substring search returning 0-based match index or -1. */
+export function wildcardSearch(pattern: string, haystack: string): number {
+  const tokens = parseWildcardTokens(pattern);
+  if (tokens.length === 0) return 0;
+  const hay = haystack.toLowerCase();
+  const segments: Array<Array<{ kind: 'any' } | { kind: 'lit'; char: string }>> = [[]];
+  for (const tok of tokens) {
+    if (tok.kind === 'star') segments.push([]);
+    else segments[segments.length - 1].push(tok);
+  }
+  const findSegment = (seg: Array<{ kind: 'any' } | { kind: 'lit'; char: string }>, from: number): number => {
+    if (seg.length === 0) return from;
+    const limit = hay.length - seg.length;
+    outer: for (let i = from; i <= limit; i += 1) {
+      for (let j = 0; j < seg.length; j += 1) {
+        const tok = seg[j];
+        if (tok.kind === 'lit' && hay[i + j] !== tok.char) continue outer;
+      }
+      return i;
+    }
+    return -1;
+  };
+  const firstStart = findSegment(segments[0], 0);
+  if (firstStart < 0) return -1;
+  let pos = firstStart + segments[0].length;
+  for (let s = 1; s < segments.length; s += 1) {
+    const found = findSegment(segments[s], pos);
+    if (found < 0) return -1;
+    pos = found + segments[s].length;
+  }
+  return firstStart;
 }
 
 /**

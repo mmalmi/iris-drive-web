@@ -25,12 +25,25 @@ const BINARY_PRECEDENCE: Record<string, number> = {
   '^': 5,
 };
 
+const MAX_PARSE_DEPTH = 128;
+
 class Parser {
   private readonly tokens: Token[];
   private at = 0;
+  private depth = 0;
 
   constructor(tokens: Token[]) {
     this.tokens = tokens.filter(token => token.type !== 'ws');
+  }
+
+  private enter<T>(run: () => T): T {
+    this.depth += 1;
+    if (this.depth > MAX_PARSE_DEPTH) throw new FormulaSyntaxError('The formula is nested too deeply');
+    try {
+      return run();
+    } finally {
+      this.depth -= 1;
+    }
   }
 
   parse(): Node {
@@ -52,25 +65,27 @@ class Parser {
   }
 
   private expression(minPrecedence: number): Node {
-    let left = this.unary();
-    for (;;) {
-      const token = this.peek();
-      if (!token || token.type !== 'op') break;
-      const precedence = BINARY_PRECEDENCE[token.text];
-      if (precedence === undefined || precedence < minPrecedence) break;
-      this.next();
-      // Every operator here groups from the left: 2^3^2 is (2^3)^2, as in other spreadsheets.
-      const right = this.expression(precedence + 1);
-      left = { t: 'bin', op: token.text, l: left, r: right };
-    }
-    return left;
+    return this.enter(() => {
+      let left = this.unary();
+      for (;;) {
+        const token = this.peek();
+        if (!token || token.type !== 'op') break;
+        const precedence = BINARY_PRECEDENCE[token.text];
+        if (precedence === undefined || precedence < minPrecedence) break;
+        this.next();
+        // Every operator here groups from the left: 2^3^2 is (2^3)^2, as in other spreadsheets.
+        const right = this.expression(precedence + 1);
+        left = { t: 'bin', op: token.text, l: left, r: right };
+      }
+      return left;
+    });
   }
 
   private unary(): Node {
     const token = this.peek();
     if (token?.type === 'op' && (token.text === '-' || token.text === '+')) {
       this.next();
-      return { t: 'un', op: token.text, x: this.unary() };
+      return this.enter(() => ({ t: 'un', op: token.text as '-' | '+', x: this.unary() }));
     }
     return this.postfix();
   }

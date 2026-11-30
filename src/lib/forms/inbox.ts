@@ -129,6 +129,17 @@ function parseMessage(content: string): { answers: unknown; author?: AnswerAutho
   }
 }
 
+const MAX_UNIX_SECONDS = 253_402_300_799; // 9999-12-31T23:59:59Z
+const MAX_PENDING_SESSIONS = 64;
+const SESSION_SUB_TIMEOUT_MS = 60_000;
+const HEX_ID = /^[0-9a-f]{64}$/;
+
+function safeUnixSeconds(value: unknown): number {
+  const num = Number(value);
+  if (Number.isFinite(num) && num >= 0 && num <= MAX_UNIX_SECONDS) return Math.floor(num);
+  return Math.floor(Date.now() / 1000);
+}
+
 /**
  * Takes in answers sent to the inbox, old and new, until stopped. Each one is
  * passed on once, in the order it is read.
@@ -144,16 +155,40 @@ export function receiveAnswers(
   const key = fromHex(privateKey);
   if (getPublicKey(key) !== inbox.pubkey) throw new Error('The key does not open this inbox');
   const invite = new Invite(inbox.pubkey, inbox.secret, inbox.pubkey, key);
-  const stops: Array<() => void> = [];
+  const active = new Map<string, () => void>();
   let stopped = false;
+
+  const closePending = (id: string) => {
+    const cleanup = active.get(id);
+    if (!cleanup) return;
+    active.delete(id);
+    cleanup();
+  };
 
   const stopInvite = invite.listen(key, (filter, onEvent) => relay.subscribe(filter, onEvent), (session, from) => {
     if (stopped) return;
     // The library names the session after the invite response that made it.
     const id = session.name;
-    if (known(id)) return;
+    if (!HEX_ID.test(id) || known(id) || active.has(id)) return;
+    if (active.size >= MAX_PENDING_SESSIONS) {
+      const oldest = active.keys().next().value as string | undefined;
+      if (oldest) closePending(oldest);
+    }
     let done = false;
     let stop: (() => void) | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      stop?.();
+      stop = null;
+    };
+    active.set(id, cleanup);
+    timer = setTimeout(() => {
+      if (!done) closePending(id);
+    }, SESSION_SUB_TIMEOUT_MS);
     stop = relay.subscribe({ kinds: [MESSAGE_EVENT_KIND], authors: [session.state.theirNextNostrPublicKey] }, (event) => {
       if (done || stopped) return;
       const rumor = session.receiveEvent(event);
@@ -162,15 +197,14 @@ export function receiveAnswers(
       if (!message) return;
       done = true;
       // The relay may still be inside subscribe(); stop once it has returned.
-      queueMicrotask(() => stop?.());
-      onAnswers({ id, from, at: rumor.created_at, ...message });
+      queueMicrotask(() => closePending(id));
+      onAnswers({ id, from, at: safeUnixSeconds(rumor.created_at), ...message });
     });
-    stops.push(() => stop?.());
   });
 
   return () => {
     stopped = true;
     stopInvite();
-    for (const stop of stops) stop();
+    for (const id of [...active.keys()]) closePending(id);
   };
 }

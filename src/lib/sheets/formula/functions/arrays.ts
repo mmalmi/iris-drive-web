@@ -11,6 +11,7 @@ const MANY = Infinity;
 const MOST_CELLS = 500_000;
 
 function rowsOf(source: Matrix): Scalar[][] {
+  if (source.rows * source.cols > MOST_CELLS) throw err('#NUM!', `Ranges larger than ${MOST_CELLS.toLocaleString('en')} cells cannot be materialized`);
   const out: Scalar[][] = [];
   for (let r = 0; r < source.rows; r += 1) {
     const row: Scalar[] = [];

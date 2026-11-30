@@ -59,12 +59,18 @@ export function encodeResponse(response: FormResponse): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(sorted({ v: 1, ...response })));
 }
 
+const MAX_UNIX_SECONDS = 253_402_300_799;
+
+export function isValidResponseTimestamp(at: number): boolean {
+  return Number.isFinite(at) && at >= 0 && at <= MAX_UNIX_SECONDS;
+}
+
 export function decodeResponse(data: Uint8Array): FormResponse | null {
   try {
     const parsed = JSON.parse(new TextDecoder().decode(data)) as Record<string, unknown>;
     const id = typeof parsed.id === 'string' && /^[0-9a-f]{64}$/.test(parsed.id) ? parsed.id : null;
     const at = Number(parsed.at);
-    if (!id || !Number.isFinite(at)) return null;
+    if (!id || !isValidResponseTimestamp(at)) return null;
     const from = typeof parsed.from === 'string' && /^[0-9a-f]{64}$/.test(parsed.from) ? parsed.from : null;
     const profile = from && typeof parsed.profile === 'string' ? parsed.profile.slice(0, 128) : undefined;
     const name = from && typeof parsed.name === 'string' ? parsed.name.slice(0, 100) : undefined;
@@ -81,14 +87,21 @@ export function answerText(answer: Answer | undefined): string {
 }
 
 function csvCell(text: string): string {
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  const safe = /^[\t\r ]*[=+\-@]/.test(text) ? `'${text}` : text;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+function formatIsoTimestamp(at: number): string {
+  if (!isValidResponseTimestamp(at)) return '';
+  const date = new Date(at * 1000);
+  return Number.isNaN(date.getTime()) ? '' : date.toISOString();
 }
 
 /** Responses as CSV, oldest first: when, who for a signed form, then one column per question. */
 export function responsesCsv(questions: Question[], responses: FormResponse[], withSender: boolean, nameOf: (response: FormResponse) => string = (response) => response.name ?? response.from ?? ''): string {
   const header = ['Timestamp', ...(withSender ? ['From'] : []), ...questions.map((question) => question.title || 'Untitled question')];
   const rows = [...responses].sort((a, b) => a.at - b.at).map((response) => [
-    new Date(response.at * 1000).toISOString(),
+    formatIsoTimestamp(response.at),
     ...(withSender ? [response.from ? nameOf(response) : ''] : []),
     ...questions.map((question) => answerText(response.answers[question.id])),
   ]);

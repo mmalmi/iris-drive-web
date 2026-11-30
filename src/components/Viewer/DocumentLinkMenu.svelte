@@ -39,11 +39,20 @@
     };
   });
 
+  const SAFE_HREF_RE = /^(?:https?:\/\/|mailto:|tel:)/i;
+
+  function safeHrefOf(value: string): string | null {
+    const trimmed = value.trim();
+    if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+    return SAFE_HREF_RE.test(trimmed) ? trimmed : null;
+  }
+
   let href = $derived.by(() => {
     void changes;
     if (editor.isDestroyed || !editor.isActive('link')) return '';
     return String(editor.getAttributes('link').href ?? '');
   });
+  let safeHref = $derived(safeHrefOf(href));
 
   /** Below the cursor, kept inside the page. */
   let place = $derived.by(() => {
@@ -65,9 +74,10 @@
     });
   });
 
-  function withScheme(text: string): string {
-    if (/^[a-z][a-z0-9+.-]*:/i.test(text)) return text;
-    return /^[^\s/@]+@[^\s/@]+$/.test(text) ? `mailto:${text}` : `https://${text}`;
+  function withScheme(text: string): string | null {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(text)) return safeHrefOf(text);
+    const candidate = /^[^\s/@]+@[^\s/@]+$/.test(text) ? `mailto:${text}` : `https://${text}`;
+    return safeHrefOf(candidate);
   }
 
   function apply(event: SubmitEvent): void {
@@ -79,16 +89,19 @@
     const chain = editor.chain().focus();
     if (!text) {
       chain.extendMarkRange('link').unsetLink().run();
-    } else if (editor.state.selection.empty && !editor.isActive('link')) {
+      return;
+    }
+    const link = withScheme(text);
+    if (!link) return;
+    if (editor.state.selection.empty && !editor.isActive('link')) {
       // Nothing selected: the address itself becomes the link, and typing goes on after it.
-      const link = withScheme(text);
       chain.insertContent({ type: 'text', text, marks: [{ type: 'link', attrs: { href: link } }] }).unsetMark('link').run();
     } else {
       // The cursor goes after the link, as in other editors, so what comes next
       // follows it rather than replacing the linked words.
       chain
         .extendMarkRange('link')
-        .setLink({ href: withScheme(text) })
+        .setLink({ href: link })
         .command(({ tr, commands }) => commands.setTextSelection(tr.selection.to))
         .unsetMark('link')
         .run();
@@ -149,7 +162,11 @@
       </form>
     {:else}
       <span class="i-lucide-globe shrink-0 text-text-3"></span>
-      <a {href} target="_blank" rel="noopener noreferrer" class="link-address" title={href}>{href}</a>
+      {#if safeHref}
+        <a href={safeHref} target="_blank" rel="noopener noreferrer" class="link-address" title={safeHref}>{safeHref}</a>
+      {:else}
+        <span class="link-address text-text-3" title={href}>{href}</span>
+      {/if}
       <button type="button" class="link-tool" onclick={() => { editing = true; }} title="Change link" aria-label="Change link">
         <span class="i-lucide-pencil"></span>
       </button>

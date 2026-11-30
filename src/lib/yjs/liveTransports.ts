@@ -91,7 +91,13 @@ function serve(node: LiveFipsNode | null): void {
       return;
     }
     const fromKey = deviceKeyOf(src);
-    for (const receiver of receivers) receiver(event, fromKey);
+    for (const receiver of receivers) {
+      try {
+        receiver(event, fromKey);
+      } catch {
+        // One malformed message must not disrupt other open documents.
+      }
+    }
   });
   service = { node, stop };
 }
@@ -107,7 +113,7 @@ export function fipsLiveTransport(options: {
     listen(topics, receive) {
       const receiver: Receiver = (event, fromKey) => {
         if (fromKey === options.ownKey || !options.audience().has(fromKey)) return;
-        const topic = Array.isArray(event?.tags) ? event.tags.find(tag => tag[0] === 'd')?.[1] : undefined;
+        const topic = Array.isArray(event?.tags) ? event.tags.find(tag => Array.isArray(tag) && tag[0] === 'd')?.[1] : undefined;
         if (topic && topics.includes(topic)) receive(event);
       };
       receivers.add(receiver);

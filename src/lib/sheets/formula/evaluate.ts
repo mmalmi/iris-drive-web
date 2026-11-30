@@ -110,6 +110,9 @@ export function sliceMatrix(source: Matrix, top: number, left: number, rows: num
   return isRange(source) ? { ...base, sheetId: source.sheetId, top: source.top + top, left: source.left + left } as RangeMatrix : base;
 }
 
+const MAX_EVAL_CELLS = 500_000;
+const MAX_CONCAT_LENGTH = 100_000;
+
 /**
  * Combines values cell by cell. A single value, or a single row or column,
  * stands for every row or column; cells one value lacks are #N/A.
@@ -122,6 +125,7 @@ export function elementwise(values: Value[], combine: (cells: Scalar[]) => Scala
     rows = Math.max(rows, value.rows);
     cols = Math.max(cols, value.cols);
   }
+  if (rows * cols > MAX_EVAL_CELLS) throw err('#NUM!', 'The calculation is too large');
   const at = (value: Value, r: number, c: number): Scalar => {
     if (!isMatrix(value)) return value;
     const row = value.rows === 1 ? 0 : r;
@@ -141,8 +145,12 @@ function arithmetic(op: string, left: Scalar, right: Scalar): Scalar {
   if (isError(left)) return left;
   if (isError(right)) return right;
   switch (op) {
-    case '&':
-      return toText(left) + toText(right);
+    case '&': {
+      const a = toText(left);
+      const b = toText(right);
+      if (a.length + b.length > MAX_CONCAT_LENGTH) return err('#VALUE!', 'The result would be too long');
+      return a + b;
+    }
     case '=':
       return compareValues(left, right) === 0;
     case '<>':
@@ -261,6 +269,7 @@ class Evaluator implements FnContext {
 
   private map1(value: Value, change: (value: Scalar) => Scalar): Value {
     if (this.arrayDepth > 0 && isMatrix(value) && (value.rows > 1 || value.cols > 1)) {
+      if (value.rows * value.cols > MAX_EVAL_CELLS) throw err('#NUM!', 'The calculation is too large');
       const rows: Scalar[][] = [];
       for (let r = 0; r < value.rows; r += 1) {
         const row: Scalar[] = [];
@@ -317,7 +326,13 @@ function finite(result: Scalar): Scalar {
 /** Calculates a formula for one cell. A range as the result gives its first value. */
 export function evaluateFormula(node: Node, host: EvalHost, scope: EvalScope): Scalar {
   const evaluator = new Evaluator(host, scope);
-  return finite(evaluator.scalar(evaluator.evaluate(node)));
+  try {
+    return finite(evaluator.scalar(evaluator.evaluate(node)));
+  } catch (error) {
+    if (error instanceof SheetError) return error;
+    if (error instanceof RangeError) return err('#NUM!', 'The calculation is too large');
+    throw error;
+  }
 }
 
 /**
@@ -327,7 +342,13 @@ export function evaluateFormula(node: Node, host: EvalHost, scope: EvalScope): S
  */
 export function evaluateFormulaArray(node: Node, host: EvalHost, scope: EvalScope): Scalar | Matrix {
   const evaluator = new Evaluator(host, scope);
-  const result = evaluator.evaluate(node);
-  if (isMatrix(result) && (result.rows !== 1 || result.cols !== 1)) return result;
-  return finite(evaluator.scalar(result));
+  try {
+    const result = evaluator.evaluate(node);
+    if (isMatrix(result) && (result.rows !== 1 || result.cols !== 1)) return result;
+    return finite(evaluator.scalar(result));
+  } catch (error) {
+    if (error instanceof SheetError) return error;
+    if (error instanceof RangeError) return err('#NUM!', 'The calculation is too large');
+    throw error;
+  }
 }

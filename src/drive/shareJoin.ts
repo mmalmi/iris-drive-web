@@ -4,7 +4,8 @@ import { nostr, nostrStore } from '../nostr';
 import { getCurrentNostrIdentitySession, getSecretKey } from '../nostr/auth';
 import { publishEvent } from '../lib/nostrPublish';
 import { ownDisplayName } from './ownDisplayName';
-import { KIND_DRIVE_ROOT } from './protocol';
+import { KIND_DRIVE_ROOT, projectNostrIdentityRoster, sharedFolderAppKeyCanAdmin } from './protocol';
+import { projectSharedFolderKeys } from './protocolShareSnapshot';
 import { recipientEvidenceForAppKey, SHARE_ACCESS_LABEL } from './shareAdmin';
 import {
   buildShareJoinRequest,
@@ -61,7 +62,7 @@ export function waitUntilJoined(link: ShareJoinLink, onJoined: (record: Accepted
     const context = visitorContext();
     if (stopped || !context) return;
     const folder = folderFromAccessEventForJoin(link, event, context.session.appKeyPubkey);
-    if (!folder) return;
+    if (!folder || folder.share_id === context.session.profileId) return;
     const record: AcceptedShareRecord = {
       share_id: folder.share_id,
       local_profile_id: context.session.profileId,
@@ -70,7 +71,13 @@ export function waitUntilJoined(link: ShareJoinLink, onJoined: (record: Accepted
       folder,
       shortcuts: [],
     };
-    acceptedShares.update((records) => upsertAcceptedShare(records, record));
+    try {
+      acceptedShares.update((records) => upsertAcceptedShare(records, record, {
+        replaceForeignOwner: Boolean(link.key),
+      }));
+    } catch {
+      return;
+    }
     stop();
     onJoined(record);
   };
@@ -90,9 +97,11 @@ export function waitUntilJoined(link: ShareJoinLink, onJoined: (record: Accepted
 /** The folder, if this device has already joined it. */
 export function joinedShare(link: ShareJoinLink, records: AcceptedShareRecord[]): AcceptedShareRecord | null {
   const context = visitorContext();
-  if (!context) return null;
+  if (!context || link.share_id === context.session.profileId) return null;
   return records.find((record) => record.share_id === link.share_id
-    && record.local_profile_id === context.session.profileId) ?? null;
+    && record.local_profile_id === context.session.profileId
+    && record.folder.owner_profile_id === link.owner_profile_id
+    && sharedFolderAppKeyCanAdmin(record.folder, projectSharedFolderKeys(record.folder), link.admin)) ?? null;
 }
 
 /** How long a folder someone shared is looked for before it is left until Drive opens again. */
@@ -113,6 +122,15 @@ export function watchSharesAddedToMe(): () => void {
     // Only this device can read it; anything else is ignored.
     const notice = readShareAddedNotice(event, context.secretKey);
     if (!notice || waiting.has(notice.share_id)) return;
+    if (notice.share_id === context.session.profileId) return;
+    if (notice.owner_profile_id === context.session.profileId) {
+      try {
+        const ownProjection = projectNostrIdentityRoster(context.session.profileId, context.session.rosterOps ?? []);
+        if (!ownProjection.active_facets[event.pubkey]?.purposes?.includes('app_key')) return;
+      } catch {
+        return;
+      }
+    }
     const shareId = notice.share_id;
     const link: ShareJoinLink = {
       v: 1,

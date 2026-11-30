@@ -2,6 +2,7 @@
 
 import type { FileRequest } from './swFileRequest';
 import { createSequentialStreamWriter, type SequentialStreamWriter } from './sequentialStreamWriter';
+import { hardenHtreeResponseHeaders } from './swResponseHeaders';
 import { lookupWorkerPort, waitForWorkerPort } from './swWorkerPort';
 
 interface PendingRequest {
@@ -164,9 +165,7 @@ export function createSwFileBridge(options: SwFileBridgeOptions): SwFileBridge {
         });
 
         const headers = new Headers(pending.headers);
-        headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
-        headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
-        headers.set('Access-Control-Allow-Origin', '*');
+        hardenHtreeResponseHeaders(headers);
 
         pending.resolve(new Response(readable, {
           status: pending.status,
@@ -199,10 +198,8 @@ export function createSwFileBridge(options: SwFileBridgeOptions): SwFileBridge {
         }
         const headers = new Headers({
           'Content-Type': 'text/plain; charset=utf-8',
-          'Cross-Origin-Resource-Policy': 'cross-origin',
-          'Cross-Origin-Embedder-Policy': 'credentialless',
-          'Access-Control-Allow-Origin': '*',
         });
+        hardenHtreeResponseHeaders(headers);
         pending.resolve(new Response(msg.message || 'Worker error', {
           status: typeof msg.status === 'number' ? msg.status : 500,
           headers,
@@ -467,9 +464,7 @@ export function createSwFileBridge(options: SwFileBridgeOptions): SwFileBridge {
     if (data.body !== 'STREAM') {
       cleanup();
       const headers = new Headers(data.headers);
-      headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
-      headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
-      headers.set('Access-Control-Allow-Origin', '*');
+      hardenHtreeResponseHeaders(headers);
       return new Response(data.body, {
         status: data.status,
         headers,
@@ -526,9 +521,7 @@ export function createSwFileBridge(options: SwFileBridgeOptions): SwFileBridge {
     });
 
     const headers = new Headers(data.headers);
-    headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
-    headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
-    headers.set('Access-Control-Allow-Origin', '*');
+    hardenHtreeResponseHeaders(headers);
     return new Response(stream, {
       status: data.status,
       headers,

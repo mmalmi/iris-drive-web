@@ -43,12 +43,12 @@ function currentAccess(
   own: OwnAccount,
 ): LiveAccess | null {
   if (!state.isLoggedIn || state.pubkey !== deviceKey) return null;
-  const share = activeShareScope(scope, state, shares);
-  if (share) return shareLiveAccess(share.record.folder, deviceKey, deviceSecretKey);
   const session = getCurrentNostrIdentitySession();
   if (session?.status === 'active' && session.profileId === scope && session.appKeyPubkey === deviceKey) {
     return driveLiveAccess(session.profileId, session.rosterOps, deviceKey, deviceSecretKey, own);
   }
+  const share = activeShareScope(scope, state, shares);
+  if (share) return shareLiveAccess(share.record.folder, deviceKey, deviceSecretKey);
   return scope === state.npub ? accountLiveAccess(deviceSecretKey, own) : null;
 }
 

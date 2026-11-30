@@ -9,7 +9,7 @@ import { inputToStored } from './edit';
 import type { PastedPicture, PastedTable } from './htmlPaste';
 import { encodeText, MAX_COLS, MAX_ROWS, type CellStyle, type Sheet } from './model';
 import { addObject } from './objects';
-import { pictureSize } from '../pictures';
+import { fetchBoundedImageBlob, pictureSize } from '../pictures';
 
 /** Pictures larger than this are not taken in. */
 const MAX_PICTURE_BYTES = 15 * 1024 * 1024;
@@ -142,14 +142,7 @@ export async function insertPicture(ctl: SheetController, blob: Blob, spot?: Pic
 
 /** The data behind a picture's address: a data: one directly, a web one if its server lets it be read. */
 async function fetchPicture(src: string): Promise<Blob | null> {
-  try {
-    const response = await fetch(src, { credentials: 'omit', referrerPolicy: 'no-referrer' });
-    if (!response.ok) return null;
-    const blob = await response.blob();
-    return blob.type.startsWith('image/') ? blob : null;
-  } catch {
-    return null;
-  }
+  return fetchBoundedImageBlob(src, MAX_PICTURE_BYTES);
 }
 
 /** Brings pictures from pasted HTML in, placed relative to the cell the paste started at. */

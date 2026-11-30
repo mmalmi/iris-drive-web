@@ -1,12 +1,12 @@
 /** The actions that change a spreadsheet's content, each one undo step. */
 import { escapeHtml } from '../markup';
 import { rectContains, rectCols, rectRows, type Rect } from './address';
-import { setBorders, type BorderPlace } from './borders';
+import { readBorder, setBorders, type BorderPlace } from './borders';
 import type { CopiedCells, SheetController } from './controller.svelte';
 import { inputToStored } from './edit';
 import { planFill } from './fill';
 import { changeDecimals, isDateFormat, localeFor } from './format';
-import { cellKey, decodeRaw, encodeText, isFormula, MAX_COLS, MAX_ROWS, type CellRaw, type CellStyle, type Sheet, type StylePatch } from './model';
+import { cellKey, decodeRaw, encodeText, isFormula, MAX_COLS, MAX_ROWS, sanitizeCellStyle, type CellRaw, type CellStyle, type Sheet, type StylePatch } from './model';
 import { addObject, listObjects, removeObject } from './objects';
 import { transplant } from './refs';
 import { CELL_PAD_X, DEFAULT_POINTS, fontOf, textWidth } from './cellText';
@@ -122,14 +122,15 @@ export function copySelection(ctl: SheetController, cut = false): string {
 }
 
 function borderCss(value: string | undefined): string {
-  if (!value) return '';
-  const kind = value[0];
-  const color = value.slice(1) || '#000000';
-  return `${kind === 'k' ? 3 : kind === 'm' ? 2 : 1}px ${kind === 'd' ? 'dashed' : kind === 'o' ? 'dotted' : 'solid'} ${color}`;
+  const line = readBorder(value);
+  if (!line) return '';
+  const color = line.color || '#000000';
+  return `${line.kind === 'k' ? 3 : line.kind === 'm' ? 2 : 1}px ${line.kind === 'd' ? 'dashed' : line.kind === 'o' ? 'dotted' : 'solid'} ${color}`;
 }
 
 /** A cell's looks as CSS for an HTML table cell. */
-export function cellCss(style: CellStyle): string {
+export function cellCss(rawStyle: CellStyle): string {
+  const style = sanitizeCellStyle(rawStyle);
   return [
     style.b ? 'font-weight:bold' : '',
     style.i ? 'font-style:italic' : '',
@@ -179,7 +180,7 @@ export function copiedHtml(ctl: SheetController, pictureHtml?: (object: CopiedCe
       const exact = typeof value === 'number' || typeof value === 'boolean' ? ` data-iris-value="${escapeHtml(JSON.stringify(value))}"` : '';
       const looks = Object.keys(style).length > 0 ? ` data-iris-style="${escapeHtml(JSON.stringify(style))}"` : '';
       const pictures = pictureHtml ? copied.objects.filter(object => object.row === r && object.col === c).map(pictureHtml).join('') : '';
-      return `<td${span && span.rows > 1 ? ` rowspan="${span.rows}"` : ''}${span && span.cols > 1 ? ` colspan="${span.cols}"` : ''}${css ? ` style="${css}"` : ''}${exact}${looks}>${pictures}${escapeHtml(text).replace(/\n/g, '<br>')}</td>`;
+      return `<td${span && span.rows > 1 ? ` rowspan="${span.rows}"` : ''}${span && span.cols > 1 ? ` colspan="${span.cols}"` : ''}${css ? ` style="${escapeHtml(css)}"` : ''}${exact}${looks}>${pictures}${escapeHtml(text).replace(/\n/g, '<br>')}</td>`;
     });
     return `<tr>${cells.join('')}</tr>`;
   });
@@ -712,7 +713,12 @@ export function exportCsv(ctl: SheetController): string {
   if (used) {
     for (let row = 0; row <= used.r2; row += 1) {
       const line: string[] = [];
-      for (let col = 0; col <= used.c2; col += 1) line.push(ctl.engine.textAt(sheet, row, col));
+      for (let col = 0; col <= used.c2; col += 1) {
+        const value = ctl.engine.valueAt(sheet, row, col);
+        const text = ctl.engine.textAt(sheet, row, col);
+        // Prevent CSV formula injection when a text cell starts with a spreadsheet formula trigger.
+        line.push(typeof value === 'string' && /^[\t\r ]*[=+\-@]/.test(text) ? `'${text}` : text);
+      }
       lines.push(line);
     }
   }

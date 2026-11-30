@@ -114,6 +114,21 @@ export function removeRecentByTreeName(npub: string, treeName: string) {
   });
 }
 
+export function clearRecentsForScopes(scopes: ReadonlySet<string>): void {
+  if (scopes.size === 0) return;
+  recentsStore.update(current => {
+    const filtered = current.filter((item) => {
+      if (item.type === 'hash' && item.hasKey) return false;
+      if (item.npub && scopes.has(item.npub)) return false;
+      const firstSegment = item.path.replace(/^\/+/, '').split('/')[0];
+      if (firstSegment && scopes.has(firstSegment)) return false;
+      return true;
+    });
+    saveRecents(filtered);
+    return filtered;
+  });
+}
+
 /**
  * Keeps recents true to a rename, move or delete in this Drive: what was at
  * or below `path` follows it to `to`, or goes when `to` is null.

@@ -8,7 +8,8 @@
  * merged cells, frozen panes and several sheets. Charts, pictures,
  * comments and conditional formats are left out. Loaded only when used.
  */
-import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate';
+import { zipSync, strFromU8, strToU8 } from 'fflate';
+import { boundedUnzipSync } from '../boundedUnzip';
 import { escapeXml } from '../markup';
 import { NS_R, XML_HEAD, relationshipsXml, resolvePath } from '../ooxml';
 import { columnIndex, columnName, parseRectName, quoteSheetName } from './address';
@@ -19,7 +20,7 @@ import { inputToStored } from './edit';
 import type { Engine } from './engine';
 import { tokenize, type RefEnd } from './formula';
 import { NUMBER_FORMATS } from './format';
-import { cellKey, decodeRaw, encodeText, isFormula, MAX_COLS, MAX_ROWS, type Book, type CellRaw, type CellStyle, type Sheet } from './model';
+import { cellKey, decodeRaw, encodeText, isFormula, isSafeHexColor, MAX_COLS, MAX_ROWS, sanitizeCellStyle, type Book, type CellRaw, type CellStyle, type Sheet } from './model';
 import { toDisplay } from './refs';
 import { DEFAULT_POINTS } from './cellText';
 import { isError } from './values';
@@ -38,7 +39,7 @@ function decodeEntities(text: string): string {
   return text.replace(/&(#x[0-9a-f]+|#\d+|lt|gt|amp|quot|apos);/gi, (whole, code: string) => {
     if (code[0] === '#') {
       const point = code[1] === 'x' || code[1] === 'X' ? parseInt(code.slice(2), 16) : Number(code.slice(1));
-      return Number.isFinite(point) ? String.fromCodePoint(point) : whole;
+      return Number.isInteger(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : whole;
     }
     return { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }[code.toLowerCase()] ?? whole;
   });
@@ -232,10 +233,17 @@ export interface ImportedSheet {
   names?: Map<string, string>;
 }
 
+const MAX_XLSX_SHEETS = 100;
+
 /** Reads the sheets of an .xlsx file. Throws when it is not one. */
 export function readXlsx(data: Uint8Array): ImportedSheet[] {
-  const files = unzipSync(data);
-  const xml = (path: string) => (files[path] ? parseXml(strFromU8(files[path])) : null);
+  const files = boundedUnzipSync(data, {
+    maxArchiveBytes: 25 * 1024 * 1024,
+    maxTotalBytes: 64 * 1024 * 1024,
+    maxEntryBytes: 32 * 1024 * 1024,
+    maxEntries: 2_000,
+  });
+  const xml = (path: string) => (Object.hasOwn(files, path) ? parseXml(strFromU8(files[path])) : null);
   const workbook = xml('xl/workbook.xml');
   if (!workbook) throw new Error('This is not an Excel workbook');
   const relations = new Map<string, string>();
@@ -246,6 +254,7 @@ export function readXlsx(data: Uint8Array): ImportedSheet[] {
   const styles = readStyles(xml('xl/styles.xml'));
   const sheets: ImportedSheet[] = [];
   for (const entry of children(child(child(workbook, 'workbook'), 'sheets'), 'sheet')) {
+    if (sheets.length >= MAX_XLSX_SHEETS) break;
     const path = relations.get(entry.attrs['r:id'] ?? entry.attrs.id ?? '') ?? '';
     const sheetXml = child(xml(path) ?? undefined, 'worksheet');
     if (!sheetXml) continue;
@@ -264,9 +273,13 @@ export function readXlsx(data: Uint8Array): ImportedSheet[] {
     };
     for (const col of children(child(sheetXml, 'cols'), 'col')) {
       const from = Number(col.attrs.min) - 1;
+      if (!Number.isInteger(from) || from < 0 || from >= MAX_COLS) continue;
       const to = Math.min(Number(col.attrs.max) - 1, from + 500, MAX_COLS - 1);
       for (let index = from; index <= to; index += 1) {
-        if (col.attrs.width && col.attrs.customWidth !== '0') sheet.widths.set(index, Math.round(Number(col.attrs.width) * 7 + 5));
+        if (col.attrs.width && col.attrs.customWidth !== '0') {
+          const width = Math.round(Number(col.attrs.width) * 7 + 5);
+          if (Number.isFinite(width) && width > 0) sheet.widths.set(index, width);
+        }
         if (col.attrs.hidden === '1' || col.attrs.hidden === 'true') sheet.hiddenCols.push(index);
       }
     }
@@ -276,15 +289,19 @@ export function readXlsx(data: Uint8Array): ImportedSheet[] {
     let nextRow = 0;
     for (const row of children(child(sheetXml, 'sheetData'), 'row')) {
       const rowIndex = row.attrs.r ? Number(row.attrs.r) - 1 : nextRow;
+      if (!Number.isInteger(rowIndex) || rowIndex < 0) continue;
       nextRow = rowIndex + 1;
       if (rowIndex >= MAX_ROWS) break;
       sheet.rows = Math.max(sheet.rows, rowIndex + 1);
-      if (row.attrs.ht && (row.attrs.customHeight === '1' || row.attrs.customHeight === 'true')) sheet.heights.set(rowIndex, Math.round(Number(row.attrs.ht) / 0.75));
+      if (row.attrs.ht && (row.attrs.customHeight === '1' || row.attrs.customHeight === 'true')) {
+        const height = Math.round(Number(row.attrs.ht) / 0.75);
+        if (Number.isFinite(height) && height > 0) sheet.heights.set(rowIndex, height);
+      }
       if (row.attrs.hidden === '1' || row.attrs.hidden === 'true') sheet.hiddenRows.push(rowIndex);
       let nextCol = 0;
       for (const cell of children(row, 'c')) {
         const place = cell.attrs.r ? readRef(cell.attrs.r) : { row: rowIndex, col: nextCol };
-        if (!place || place.col >= MAX_COLS) continue;
+        if (!place || place.row < 0 || place.row >= MAX_ROWS || place.col < 0 || place.col >= MAX_COLS) continue;
         nextCol = place.col + 1;
         const out: { value?: number | string | boolean; formula?: string; style?: CellStyle } = {};
         const style = styles[Number(cell.attrs.s ?? 0)];
@@ -460,7 +477,10 @@ function fillSheet(book: Book, sheet: Sheet, imported: ImportedSheet, names: Map
 const KIND_NAMES: Record<string, string> = { s: 'thin', m: 'medium', k: 'thick', d: 'dashed', o: 'dotted' };
 
 function argb(hex: string): string {
-  return `FF${hex.slice(1).toUpperCase()}`;
+  if (!isSafeHexColor(hex)) return 'FF000000';
+  const body = hex.slice(1).toUpperCase();
+  if (body.length === 3) return `FF${body[0]}${body[0]}${body[1]}${body[1]}${body[2]}${body[2]}`;
+  return `FF${body.slice(0, 6)}`;
 }
 
 /** Collects the distinct looks of the cells written, as the parts styles.xml lists. */
@@ -494,7 +514,8 @@ class StyleTable {
   }
 
   /** The number of the style for a look, adding it the first time. */
-  of(style: CellStyle): number {
+  of(rawStyle: CellStyle): number {
+    const style = sanitizeCellStyle(rawStyle);
     const key = JSON.stringify(style);
     const known = this.byKey.get(key);
     if (known !== undefined) return known;

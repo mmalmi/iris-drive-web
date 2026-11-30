@@ -28,6 +28,11 @@ export function heldRecoveryKeys(): Uint8Array[] {
   return [...held.values()];
 }
 
+export function clearHeldRecoveryKeys(): void {
+  for (const key of held.values()) key.fill(0);
+  held.clear();
+}
+
 /** The account's recovery phrase keys, which its roots are wrapped for too. */
 export function recoveryPhraseRecipients(projection: NostrIdentityRosterProjection | null): string[] {
   if (!projection) return [];

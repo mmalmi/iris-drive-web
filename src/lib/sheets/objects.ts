@@ -70,7 +70,14 @@ export const MIN_OBJECT_SIZE = 24;
 
 function isPlacement(value: unknown): value is Placement {
   const p = value as Placement | null;
-  return !!p && typeof p.row === 'string' && typeof p.col === 'string' && typeof p.width === 'number' && typeof p.height === 'number';
+  return !!p
+    && typeof p.row === 'string'
+    && typeof p.col === 'string'
+    && typeof p.dx === 'number' && Number.isFinite(p.dx)
+    && typeof p.dy === 'number' && Number.isFinite(p.dy)
+    && typeof p.width === 'number' && Number.isFinite(p.width) && p.width > 0
+    && typeof p.height === 'number' && Number.isFinite(p.height) && p.height > 0
+    && (p.z === undefined || (typeof p.z === 'number' && Number.isFinite(p.z)));
 }
 
 function isContent(value: unknown): value is ObjectContent {

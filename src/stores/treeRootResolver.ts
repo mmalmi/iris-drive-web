@@ -145,31 +145,29 @@ export function updateSubscriptionCache(
 }
 
 function driveRootAuthorization(rootScopeId: string, driveId?: string): DriveRootAuthorization {
+  const session = getCurrentNostrIdentitySession();
+  if (isActiveDriveRootScopeSession(rootScopeId, session)) {
+    try {
+      const projection = projectNostrIdentityRoster(session.profileId, session.rosterOps);
+      const activeAppKeys = new Set(Object.entries(projection.active_facets)
+        .filter(([, facet]) => facet.purposes?.includes('app_key'))
+        .map(([pubkey]) => pubkey));
+      const appKeys = new Set(Object.entries(projection.active_facets)
+        .filter(([pubkey, facet]) => activeAppKeys.has(pubkey) && facet.capabilities?.can_write_roots)
+        .map(([pubkey]) => pubkey));
+      return {
+        active: isAuthorizedDriveRootScopeSession(rootScopeId, session, activeAppKeys),
+        appKeys,
+        fingerprint: driveRootAuthorizationFingerprint(session, appKeys),
+      };
+    } catch (error) {
+      console.warn('[treeRoot] Could not project Drive roster for root authorization:', error);
+      return { active: false, appKeys: new Set(), fingerprint: 'invalid' };
+    }
+  }
   const share = driveId === 'trash' ? null : activeShareScope(rootScopeId);
   if (share) return { active: true, appKeys: new Set(share.writers), fingerprint: JSON.stringify([share.record.local_profile_id, share.record.folder.access?.updated_at, share.writers]) };
-  const session = getCurrentNostrIdentitySession();
-  if (!isActiveDriveRootScopeSession(rootScopeId, session)) {
-    return { active: false, appKeys: new Set(), fingerprint: 'inactive' };
-  }
-  try {
-    const projection = projectNostrIdentityRoster(session.profileId, session.rosterOps);
-    const activeAppKeys = new Set(Object.entries(projection.active_facets)
-      .filter(([, facet]) => facet.purposes?.includes('app_key'))
-      .map(([pubkey]) => pubkey));
-    const appKeys = new Set(Object.entries(projection.active_facets)
-      .filter(([pubkey, facet]) => (
-        activeAppKeys.has(pubkey) && facet.capabilities?.can_write_roots
-      ))
-      .map(([pubkey]) => pubkey));
-    return {
-      active: isAuthorizedDriveRootScopeSession(rootScopeId, session, activeAppKeys),
-      appKeys,
-      fingerprint: driveRootAuthorizationFingerprint(session, appKeys),
-    };
-  } catch (error) {
-    console.warn('[treeRoot] Could not project Drive roster for root authorization:', error);
-    return { active: false, appKeys: new Set(), fingerprint: 'invalid' };
-  }
+  return { active: false, appKeys: new Set(), fingerprint: 'inactive' };
 }
 
 export function hasActiveDriveRootScope(rootScopeId: string): boolean {
@@ -240,7 +238,7 @@ function applyDriveRootEvent(
   event: NostrToolsEvent,
   options: { rebuild?: boolean } = {},
 ): boolean {
-  if (applyShareAccessEvent(rootScopeId, event)) {
+  if (rootScopeId !== getCurrentNostrIdentitySession()?.profileId && applyShareAccessEvent(rootScopeId, event)) {
     const { changed } = syncDriveRootAuthorization(key, rootScopeId, driveId);
     scheduleDriveRootProjection(key, rootScopeId, driveId);
     // New writers: ask for their roots, which the live subscription passed over before.
@@ -445,7 +443,7 @@ function rawSignedEvent(event: Event): NostrToolsEvent | null {
  */
 function requestDriveRootBackfill(key: string, rootScopeId: string, driveId: string, filters: Filter[]): void {
   const requests: Filter[][] = [];
-  if (get(acceptedShares).some((record) => record.share_id === rootScopeId)) {
+  if (rootScopeId !== getCurrentNostrIdentitySession()?.profileId && get(acceptedShares).some((record) => record.share_id === rootScopeId)) {
     requests.push([{ kinds: [KIND_DRIVE_ROOT], '#d': [rootScopeId], '#l': ['iris-drive/share-access'] }]);
   }
   if (filters.length > 0) requests.push(filters);

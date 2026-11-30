@@ -15,6 +15,7 @@ import { setEntriesForDriveRoute, setEntryForDriveRoute, type DriveEntryWrite } 
 import { captureRouteWriteGuard } from '../lib/routeWriteGuard';
 import { inTurn } from '../lib/driveWrites';
 import { withModifiedAt } from '../lib/modifiedAt';
+import { sanitizeArchivePath } from '../lib/boundedUnzip';
 
 const EXTRACT_PUT_CONCURRENCY = 8;
 
@@ -201,7 +202,8 @@ export async function uploadExtractedFiles(archiveData: Uint8Array, archiveName:
 
     const tree = getTree();
     const currentPath = getCurrentPathFromUrl();
-    const basePath = subdirName ? [...currentPath, subdirName] : currentPath;
+    const safeSubdir = subdirName ? sanitizeArchivePath(subdirName) : null;
+    const basePath = safeSubdir && !safeSubdir.includes('/') ? [...currentPath, safeSubdir] : currentPath;
     const total = extractedFiles.length;
     const totalBytes = extractedFiles.reduce((sum, f) => sum + f.data.length, 0);
 
@@ -210,6 +212,8 @@ export async function uploadExtractedFiles(archiveData: Uint8Array, archiveName:
     const limit = createLimiter(EXTRACT_PUT_CONCURRENCY);
     const stored = await Promise.all(extractedFiles.map((file) => limit(async (): Promise<DriveEntryWrite | null> => {
       if (!isCurrent()) return null;
+      const safePath = sanitizeArchivePath(file.name);
+      if (!safePath) return null;
       const { cid: fileCid, size } = await tree.putFile(file.data);
       completed += 1;
       bytesProcessed += file.data.length;
@@ -217,14 +221,14 @@ export async function uploadExtractedFiles(archiveData: Uint8Array, archiveName:
         progress = {
           current: completed,
           total,
-          fileName: file.name,
+          fileName: safePath,
           bytes: bytesProcessed,
           totalBytes,
           status: 'writing',
         };
         setUploadProgress(progress);
       }
-      const parts = file.name.split('/').filter(Boolean);
+      const parts = safePath.split('/');
       const name = parts.pop();
       if (!name) return null;
       return {

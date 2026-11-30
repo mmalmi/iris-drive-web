@@ -251,7 +251,11 @@ export function dateNames(tag: string): { months: string[]; shortMonths: string[
 }
 
 function formatDateSection(section: Section, serial: number, locale: NumberLocale): string {
+  if (!Number.isFinite(serial) || serial < 0 || serial > 2_958_465) return formatGeneral(serial, locale);
   const date = partsFromSerial(serial);
+  if (!Number.isFinite(date.year) || !Number.isFinite(date.month) || !Number.isFinite(date.weekday)) {
+    return formatGeneral(serial, locale);
+  }
   const names = dateNames(locale.tag);
   const twelveHour = section.parts.some(part => part.kind === 'date' && /^(am\/pm|a\/p)$/.test(part.token));
   const two = (n: number) => String(n).padStart(2, '0');
@@ -274,13 +278,13 @@ function formatDateSection(section: Section, serial: number, locale: NumberLocal
     switch (token) {
       case 'yyyy': out += String(date.year).padStart(4, '0'); break;
       case 'yy': out += two(date.year % 100); break;
-      case 'mmmmm': out += names.months[date.month - 1][0]; break;
-      case 'mmmm': out += names.months[date.month - 1]; break;
-      case 'mmm': out += names.shortMonths[date.month - 1]; break;
+      case 'mmmmm': out += names.months[date.month - 1]?.[0] ?? ''; break;
+      case 'mmmm': out += names.months[date.month - 1] ?? ''; break;
+      case 'mmm': out += names.shortMonths[date.month - 1] ?? ''; break;
       case 'mm': out += two(date.month); break;
       case 'm': out += String(date.month); break;
-      case 'dddd': out += names.days[date.weekday]; break;
-      case 'ddd': out += names.shortDays[date.weekday]; break;
+      case 'dddd': out += names.days[date.weekday] ?? ''; break;
+      case 'ddd': out += names.shortDays[date.weekday] ?? ''; break;
       case 'dd': out += two(date.day); break;
       case 'd': out += String(date.day); break;
       case 'hh': out += two(hour); break;
@@ -332,15 +336,18 @@ function formatNumberSection(section: Section, value: number, showSign: boolean,
     }
   });
 
+  decimals = Math.min(100, Math.max(0, decimals));
+  minDecimals = Math.min(decimals, minDecimals);
   let magnitude = Math.abs(value) * scale;
+  if (!Number.isFinite(magnitude)) return formatGeneral(value, locale);
   let body: string;
   if (exponent) {
     const [mantissa, power] = magnitude.toExponential(decimals).split('e');
     const sign = power.startsWith('-') ? '-' : exponent.plus ? '+' : '';
-    body = `${mantissa.replace('.', locale.decimal)}E${sign}${power.replace(/^[+-]/, '').padStart(exponent.digits, '0')}`;
+    body = `${mantissa.replace('.', locale.decimal)}E${sign}${power.replace(/^[+-]/, '').padStart(Math.min(100, exponent.digits), '0')}`;
   } else {
     magnitude = roundTo(magnitude, decimals);
-    const fixed = magnitude.toFixed(decimals);
+    const fixed = Number.isFinite(magnitude) ? magnitude.toFixed(decimals) : formatGeneral(value, locale);
     let [whole, fraction = ''] = fixed.split('.');
     while (fraction.length > minDecimals && fraction.endsWith('0')) fraction = fraction.slice(0, -1);
     if (whole === '0' && minIntegers === 0 && fraction) whole = '';

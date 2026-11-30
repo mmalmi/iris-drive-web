@@ -520,9 +520,18 @@ export class DriveDocument {
    */
   async addAttachment(file: File): Promise<string> {
     const filename = generateImageFilename(file);
-    const data = new Uint8Array(await file.arrayBuffer());
+    let data = new Uint8Array(await file.arrayBuffer());
+    let blobForUrl: Blob = file;
+    const mime = (file.type || '').split(';')[0]?.trim().toLowerCase() ?? '';
+    if (mime === 'image/svg+xml' || filename.endsWith('.svg')) {
+      const { default: DOMPurify } = await import('dompurify');
+      const rawSvg = new TextDecoder().decode(data);
+      const cleanSvg = DOMPurify.sanitize(rawSvg, { USE_PROFILES: { svg: true, svgFilters: true } });
+      data = new TextEncoder().encode(cleanSvg);
+      blobForUrl = new Blob([data], { type: 'image/svg+xml' });
+    }
     await this.commit({ writes: [{ path: [ATTACHMENTS_DIRECTORY, filename], data }], removeDirectories: [] });
-    this.attachmentUrls.set(filename, URL.createObjectURL(file));
+    this.attachmentUrls.set(filename, URL.createObjectURL(blobForUrl));
     return filename;
   }
 

@@ -4,7 +4,7 @@
  * tag names what it is about without saying it, so a newer note about the
  * same thing replaces the older one.
  */
-import { finalizeEvent, getPublicKey, nip44, type Event } from 'nostr-tools';
+import { finalizeEvent, getPublicKey, nip44, verifyEvent, type Event } from 'nostr-tools';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { KIND_DRIVE_ROOT } from './protocolTypes';
@@ -46,7 +46,7 @@ export function readDeviceNote(
 ): { payload: unknown; dTag: string | undefined } | null {
   const tag = (name: string) => event.tags.filter(([key]) => key === name).map(([, value]) => value);
   const recipients = tag('p');
-  if (event.kind !== KIND_DRIVE_ROOT || !tag('l').includes(label)) return null;
+  if (event.kind !== KIND_DRIVE_ROOT || !tag('l').includes(label) || !verifyEvent(event)) return null;
   if (recipients.length !== 1 || recipients[0] !== getPublicKey(deviceSecretKey)) return null;
   try {
     const payload = JSON.parse(nip44.decrypt(event.content, nip44.getConversationKey(deviceSecretKey, event.pubkey))) as unknown;

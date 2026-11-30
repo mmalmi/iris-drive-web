@@ -220,11 +220,11 @@
   </button>
   <button onclick={event => { palette = palette?.kind === 'text' ? null : { ...below(event), kind: 'text' }; }} class="tool color wide-only" title="Text colour" aria-label="Text colour">
     <span class="i-lucide-baseline"></span>
-    <span class="chip" style="background: {textColor || 'rgb(var(--text-1))'}"></span>
+    <span class="chip" style:background-color={textColor || 'rgb(var(--text-1))'}></span>
   </button>
   <button onclick={event => { palette = palette?.kind === 'highlight' ? null : { ...below(event), kind: 'highlight' }; }} class="tool color wide-only" title="Highlight" aria-label="Highlight">
     <span class="i-lucide-highlighter"></span>
-    <span class="chip" class:empty={!highlight} style="background: {highlight || 'transparent'}"></span>
+    <span class="chip" class:empty={!highlight} style:background-color={highlight || 'transparent'}></span>
   </button>
   <button onclick={() => editor.chain().focus().toggleCode().run()} class="tool" class:on={active('code')} title="Code" aria-label="Code" aria-pressed={active('code')}>
     <span class="i-lucide-code"></span>

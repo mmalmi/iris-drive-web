@@ -78,6 +78,21 @@ async function signUrl(path: string, key: string, salt: string): Promise<string>
 // Cache for generated URLs to avoid async overhead on repeated calls
 const urlCache = new Map<string, string>();
 
+function parseHttpUrl(value: string): URL | null {
+  if (typeof value !== 'string') return null;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasSameOrigin(parsed: URL, baseUrl: string): boolean {
+  const base = parseHttpUrl(baseUrl);
+  return Boolean(base && parsed.origin === base.origin);
+}
+
 /**
  * Generate a proxied image URL (async version)
  * @param originalSrc Original image URL
@@ -91,24 +106,27 @@ export async function generateProxyUrlAsync(
   config: ImgProxyConfig = DEFAULT_IMGPROXY_CONFIG
 ): Promise<string> {
   try {
+    if (typeof originalSrc !== 'string') return '';
     // Skip if already proxied or is a data URL or blob URL
-    if (
-      originalSrc.startsWith(config.url) ||
-      originalSrc.startsWith('data:') ||
-      originalSrc.startsWith('blob:')
-    ) {
+    if (originalSrc.startsWith('data:') || originalSrc.startsWith('blob:')) {
       return originalSrc;
     }
 
-    // Skip if not a valid URL
-    try {
-      new URL(originalSrc);
-    } catch {
+    const parsed = parseHttpUrl(originalSrc);
+    if (!parsed) {
+      return '';
+    }
+    if (hasSameOrigin(parsed, config.url)) {
+      return originalSrc;
+    }
+    const base = parseHttpUrl(config.url);
+    if (!base) {
       return originalSrc;
     }
 
     // Build cache key
-    const cacheKey = `${originalSrc}:${options.width}:${options.height}:${options.square}`;
+    const normalizedBase = config.url.replace(/\/+$/, '');
+    const cacheKey = `${normalizedBase}:${originalSrc}:${options.width}:${options.height}:${options.square}`;
     const cached = urlCache.get(cacheKey);
     if (cached) return cached;
 
@@ -128,7 +146,7 @@ export async function generateProxyUrlAsync(
 
     const path = `/${opts.join('/')}/${encodedUrl}`;
     const signature = await signUrl(path, config.key, config.salt);
-    const result = `${config.url}/${signature}${path}`;
+    const result = `${normalizedBase}/${signature}${path}`;
 
     // Cache for future use
     urlCache.set(cacheKey, result);
@@ -154,28 +172,27 @@ export function generateProxyUrl(
   options: ImgProxyOptions = {},
   config: ImgProxyConfig = DEFAULT_IMGPROXY_CONFIG
 ): string {
+  if (typeof originalSrc !== 'string') return '';
   // Skip if already proxied or is a data URL or blob URL
-  if (
-    originalSrc.startsWith(config.url) ||
-    originalSrc.startsWith('data:') ||
-    originalSrc.startsWith('blob:')
-  ) {
+  if (originalSrc.startsWith('data:') || originalSrc.startsWith('blob:')) {
     return originalSrc;
   }
 
-  // Skip if not a valid URL
-  try {
-    new URL(originalSrc);
-  } catch {
+  const parsed = parseHttpUrl(originalSrc);
+  if (!parsed) {
+    return '';
+  }
+  if (hasSameOrigin(parsed, config.url)) {
     return originalSrc;
   }
 
   // Check cache
-  const cacheKey = `${originalSrc}:${options.width}:${options.height}:${options.square}`;
+  const normalizedBase = config.url.replace(/\/+$/, '');
+  const cacheKey = `${normalizedBase}:${originalSrc}:${options.width}:${options.height}:${options.square}`;
   const cached = urlCache.get(cacheKey);
   if (cached) return cached;
 
   // Not in cache - trigger async generation and return original for now
-  generateProxyUrlAsync(originalSrc, options, config);
+  void generateProxyUrlAsync(originalSrc, options, config);
   return originalSrc;
 }

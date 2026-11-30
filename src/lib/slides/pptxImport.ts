@@ -18,7 +18,7 @@
  */
 import * as Y from 'yjs';
 import { readAppearances } from './pptxTiming';
-import { unzipSync } from 'fflate';
+import { boundedUnzipSync } from '../boundedUnzip';
 import { Deck, SLIDE_HEIGHT, SLIDE_WIDTH, type Crop, type ElementJson, type ShapeKind, type TextAlign, type TextRole, type VerticalAlign } from './model';
 import type { RichTextJson } from './richTextData';
 import { cellKey, newTable, type CellJson, type TableJson } from './table';
@@ -354,7 +354,7 @@ function frameFor(chain: Element[], spPrName: string, transform: Transform): { x
 function pictureElement(blipFill: Element, owner: Part, frame: { x: number; y: number; w: number; h: number; rot: number }, alt: string | null, context: SlideContext): Planned | null {
   const id = kid(blipFill, 'blip')?.getAttribute('r_embed');
   const rel = id ? owner.rels.get(id) : undefined;
-  if (!rel || rel.external || !context.files[rel.path]) {
+  if (!rel || rel.external || !Object.hasOwn(context.files, rel.path)) {
     note(context, 'pictures that are linked rather than in the file');
     return null;
   }
@@ -537,8 +537,13 @@ function tableElement(frame: Element, transform: Transform, context: SlideContex
   return element;
 }
 
+const MAX_PPTX_GROUP_DEPTH = 32;
+const MAX_PPTX_SLIDES = 500;
+const MAX_PPTX_BYTES = 50 * 1024 * 1024;
+
 /** The elements of a shape tree, in stacking order, groups taken apart. */
-function readTree(tree: Element | null, owner: Part, transform: Transform, context: SlideContext, fromSlide: boolean): Planned[] {
+function readTree(tree: Element | null, owner: Part, transform: Transform, context: SlideContext, fromSlide: boolean, depth = 0): Planned[] {
+  if (depth > MAX_PPTX_GROUP_DEPTH) return [];
   const out: Planned[] = [];
   for (const child of kids(tree)) {
     const nv = kids(child).find(node => node.localName.startsWith('nv'));
@@ -570,14 +575,14 @@ function readTree(tree: Element | null, owner: Part, transform: Transform, conte
       const chOff = kid(xfrm, 'chOff');
       const chExt = kid(xfrm, 'chExt');
       if (!own || !chOff || !chExt) {
-        out.push(...readTree(child, owner, transform, context, fromSlide));
+        out.push(...readTree(child, owner, transform, context, fromSlide, depth + 1));
       } else {
         const sx = own.w / Math.max(1, num(chExt, 'cx') ?? own.w);
         const sy = own.h / Math.max(1, num(chExt, 'cy') ?? own.h);
         const cx = num(chOff, 'x') ?? 0;
         const cy = num(chOff, 'y') ?? 0;
         const inner: Transform = (x, y, w, h) => transform(own.x + (x - cx) * sx, own.y + (y - cy) * sy, w * sx, h * sy);
-        out.push(...readTree(child, owner, inner, context, fromSlide));
+        out.push(...readTree(child, owner, inner, context, fromSlide, depth + 1));
       }
     }
     const target = fromSlide && kid(nv, 'cNvPr')?.getAttribute('id');
@@ -659,24 +664,37 @@ function fileType(path: string): string {
  * everything is written at once.
  */
 export async function importPptx(source: Uint8Array | Blob, target: PptxImportTarget, options: PptxImportOptions = {}): Promise<PptxImportResult> {
+  const inputSize = source instanceof Uint8Array ? source.byteLength : source.size;
+  if (inputSize > MAX_PPTX_BYTES) {
+    throw new Error('This PowerPoint file is too large to import.');
+  }
   const bytes = source instanceof Uint8Array ? source : new Uint8Array(await source.arrayBuffer());
   let files: Files;
   try {
-    files = unzipSync(bytes, { filter: file => !file.name.startsWith('ppt/embeddings/') });
+    files = boundedUnzipSync(bytes, {
+      maxArchiveBytes: MAX_PPTX_BYTES,
+      maxTotalBytes: 100 * 1024 * 1024,
+      maxEntryBytes: 32 * 1024 * 1024,
+      maxEntries: 2_000,
+      filter: file => !file.name.startsWith('ppt/embeddings/'),
+    });
   } catch {
     throw new Error('This file is not a PowerPoint presentation.');
   }
   const presentation = part(files, 'ppt/presentation.xml');
   if (!presentation) throw new Error('This file is not a PowerPoint presentation.');
   const size = kid(presentation.root, 'sldSz');
-  const cx = num(size, 'cx') ?? 12192000;
-  const cy = num(size, 'cy') ?? 6858000;
+  const rawCx = num(size, 'cx') ?? 12192000;
+  const rawCy = num(size, 'cy') ?? 6858000;
+  const cx = rawCx > 0 ? rawCx : 12192000;
+  const cy = rawCy > 0 ? rawCy : 6858000;
   const k = Math.min(SLIDE_WIDTH / cx, SLIDE_HEIGHT / cy);
   const scale: Scale = { k, ox: (SLIDE_WIDTH - cx * k) / 2, oy: (SLIDE_HEIGHT - cy * k) / 2 };
   const defaultStyle = kid(presentation.root, 'defaultTextStyle');
   const slidePaths = kids(kid(presentation.root, 'sldIdLst'), 'sldId')
     .map(entry => presentation.rels.get(entry.getAttribute('r_id') ?? '')?.path)
-    .filter((path): path is string => !!path && !!files[path]);
+    .filter((path): path is string => !!path && Object.hasOwn(files, path))
+    .slice(0, MAX_PPTX_SLIDES);
 
   const media = new Set<string>();
   const skipped = new Map<string, number>();
@@ -690,10 +708,18 @@ export async function importPptx(source: Uint8Array | Blob, target: PptxImportTa
     const master = layout ? part(files, relOfType(layout.rels, 'slideMaster')) : null;
     const theme = readTheme(master ? readXml(files, relOfType(master.rels, 'theme') ?? '') : null);
     firstTheme ??= theme;
-    const map: Record<string, string> = { ...DEFAULT_COLOUR_MAP };
-    for (const attribute of kid(master?.root, 'clrMap')?.attributes ?? []) map[attribute.localName] = attribute.value;
+    const map: Record<string, string> = Object.assign(Object.create(null), DEFAULT_COLOUR_MAP);
+    for (const attribute of kid(master?.root, 'clrMap')?.attributes ?? []) {
+      if (attribute.localName !== '__proto__' && attribute.localName !== 'constructor' && attribute.localName !== 'prototype') {
+        map[attribute.localName] = attribute.value;
+      }
+    }
     for (const source of [layout, slide]) {
-      for (const attribute of kid(kid(source?.root, 'clrMapOvr'), 'overrideClrMapping')?.attributes ?? []) map[attribute.localName] = attribute.value;
+      for (const attribute of kid(kid(source?.root, 'clrMapOvr'), 'overrideClrMapping')?.attributes ?? []) {
+        if (attribute.localName !== '__proto__' && attribute.localName !== 'constructor' && attribute.localName !== 'prototype') {
+          map[attribute.localName] = attribute.value;
+        }
+      }
     }
     const appearances = readAppearances(kid(slide.root, 'timing'));
     const context: SlideContext = { files, scale, colour: { theme, map }, slide, layout, master, defaultStyle, media, skipped, appearances: appearances.targets };

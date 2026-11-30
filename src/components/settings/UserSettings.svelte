@@ -26,6 +26,11 @@
   let approvalBusy = $state(false);
   let restoring = $state(true);
 
+  let parsedApproval = $derived.by(() => {
+    const trimmed = approvalInput.trim();
+    return trimmed ? parseDeviceApprovalBootstrap(trimmed) : null;
+  });
+
   let canManage = $derived(Boolean(
     session
       && projection
@@ -169,7 +174,9 @@
   function handleApprovalScan(result: string): void {
     showApprovalScanner = false;
     approvalInput = result;
-    void approveApprovalInput(result);
+    error = parseDeviceApprovalBootstrap(result)
+      ? ''
+      : 'Scan or paste the code from the new device';
   }
 
   async function grantAdmin(key: UserSettingsKey): Promise<void> {
@@ -251,6 +258,12 @@
             <span>Approve</span>
           </button>
         </div>
+        {#if parsedApproval}
+          <p class="text-xs text-text-2" data-testid="device-approval-preview">
+            Ready to approve <span class="font-medium text-text-1">{parsedApproval.label?.trim() || 'new device'}</span>
+            (<span class="font-mono">{parsedApproval.deviceAppKeyNpub.slice(0, 14)}…</span>). Click Approve to grant access.
+          </p>
+        {/if}
       </section>
     {/if}
 

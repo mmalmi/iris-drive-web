@@ -20,7 +20,7 @@
     current = id;
     await tick();
     cards[id]?.focus();
-    document.querySelector(`[data-question="${id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    document.querySelector(`[data-question="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 
   function add(): void {

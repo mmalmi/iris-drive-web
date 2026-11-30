@@ -29,6 +29,7 @@ export function activeShareScope(
 ) {
   const session = getCurrentNostrIdentitySession();
   if (!scope || !session || session.status !== 'active'
+    || scope === session.profileId
     || (state && (!state.isLoggedIn || state.pubkey !== session.appKeyPubkey))) return null;
   const record = records.find((item) => item.share_id === scope && item.local_profile_id === session.profileId);
   if (!record) return null;
