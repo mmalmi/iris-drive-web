@@ -141,7 +141,11 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="flex-1 overflow-auto" onclick={onEditorClick} data-scrollable>
       <div class="document-page" bind:this={pageElement}>
-        {#if loading && missing}
+        {#if loading && drive.unavailable}
+          <div class="flex items-center justify-center min-h-[40vh] text-text-3 text-sm" role="status" data-testid="document-unavailable">
+            {drive.offline ? 'This document is unavailable offline. Connect to open it.' : 'Waiting for the document’s saved changes.'}
+          </div>
+        {:else if loading && missing}
           <div class="flex items-center justify-center min-h-[40vh] text-text-3 text-sm" data-testid="document-missing">
             Document not found
           </div>

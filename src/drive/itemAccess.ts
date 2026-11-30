@@ -3,6 +3,7 @@
  * Kept free of UI so lists and headers answer the question the same way.
  */
 import type { TreeVisibility } from '@hashtree/core';
+import { isDocumentFolderName } from '../lib/documentNames';
 import { projectSharedFolderKeys } from './protocolShareSnapshot';
 import { shareMembers } from './protocolShareAccess';
 import type { NostrIdentityId } from './protocolTypes';
@@ -17,6 +18,8 @@ import { linkShareCovering, type LinkShare } from './linkShares';
 interface SharedWithPeople {
   people: number;
   invite?: boolean;
+  inherited?: boolean;
+  unknownRecipients?: boolean;
 }
 
 export type ItemAccess =
@@ -48,23 +51,33 @@ export interface ItemAccessOptions {
 type PeopleAccess = { kind: 'people' } & SharedWithPeople;
 
 function sharedAccess(record: AcceptedShareRecord): PeopleAccess {
-  let people = 0;
+  const profiles = new Set<string>();
+  let unknownRecipients = false;
   try {
     const members = shareMembers(record.folder, projectSharedFolderKeys(record.folder));
-    const activeCount = Object.values(members).filter((member) => member.status === 'active').length;
-    people = Math.max(0, activeCount - 1);
+    for (const member of Object.values(members)) {
+      if (member.status === 'active') profiles.add(member.profile_id);
+    }
+    const access = record.folder.access;
+    for (const grant of access?.grants ?? []) {
+      if (grant.status !== 'active' || grant.target.type !== 'pubkey') continue;
+      const key = grant.target.pubkey;
+      if (access?.tombstones?.[key]) continue;
+      const profile = access?.devices?.[key]?.profile_id;
+      if (profile) profiles.add(profile);
+      else unknownRecipients = true;
+    }
   } catch {
-    // A folder whose member list cannot be read is still a shared one.
+    unknownRecipients = true;
   }
-  // An invite link lets people join, which takes an account and the owner's
-  // Drive letting them in; it does not open the folder to anyone.
-  return { kind: 'people', people, ...(record.join_links?.length ? { invite: true } : {}) };
+  profiles.delete(record.local_profile_id);
+  return { kind: 'people', people: profiles.size, ...(unknownRecipients ? { unknownRecipients } : {}), ...(record.join_links?.length ? { invite: true } : {}) };
 }
 
 /** Shared with people and open to anyone with the link: the link is the wider access, so it leads. */
 function withLink(access: PeopleAccess, link: LinkShare | null): ItemAccess {
   if (!link) return access;
-  const shared: SharedWithPeople = { people: access.people, ...(access.invite ? { invite: true } : {}) };
+  const shared: SharedWithPeople = { people: access.people, ...(access.invite && { invite: true }), ...(access.inherited && { inherited: true }), ...(access.unknownRecipients && { unknownRecipients: true }) };
   return { kind: link.access === 'public' ? 'public' : 'link', shared };
 }
 
@@ -91,6 +104,12 @@ export function createItemAccessLookup(
     cache.set(record, next);
     return next;
   };
+  const atPath = (record: AcceptedShareRecord, inner: string[], profile: string) => {
+    const people = accessForShare(record);
+    const directDocument = inner.length === 1 && isDocumentFolderName(inner[0]) && record.folder.source_path.split('/').at(-1) === inner[0];
+    const access = inner.length && !directDocument ? { ...people, inherited: true } : people;
+    return withLink(access, shareLinkCovering(record, inner, profile, links));
+  };
   const joined = profileId && treeName === 'main' && scope && scope !== profileId
     ? records.find((record) => record.share_id === scope && record.local_profile_id === profileId)
     : undefined;
@@ -100,12 +119,12 @@ export function createItemAccessLookup(
     if (profileId && treeName === 'main') {
       if (scope === profileId) {
         const owned = ownedShareAtPath(path, profileId, records);
-        if (owned) return withLink(accessForShare(owned.record), shareLinkCovering(owned.record, owned.rest, profileId, links));
+        if (owned) return atPath(owned.record, owned.rest, profileId);
         const link = linkShareCovering(path, profileId, links);
         if (link) return { kind: link.access === 'public' ? 'public' : 'link' };
         return { kind: 'private' };
       }
-      if (joined) return withLink(accessForShare(joined), shareLinkCovering(joined, path, profileId, links));
+      if (joined) return atPath(joined, path, profileId);
     }
     switch (base.treeVisibility) {
       case 'public': return { kind: 'public' };
@@ -125,17 +144,20 @@ export function itemAccess(options: ItemAccessOptions): ItemAccess | null {
 export function describeItemAccess(access: ItemAccess): { label: string; detail: string; icon: string } {
   const people = (count: number) => (count === 1 ? '1 person' : `${count} people`);
   const invite = (shared: SharedWithPeople) => (shared.invite ? ['People with the invite link can join'] : []);
-  // Beside a link, the people it is shared with too.
-  const alsoShared = (shared: SharedWithPeople | undefined) => (shared
-    ? [shared.people > 0 ? `Shared with ${people(shared.people)}` : 'Shared with people, nobody has joined yet', ...invite(shared)]
-    : []);
+  const sharedDetails = (shared: SharedWithPeople) => [
+    shared.unknownRecipients ? 'Shared access includes recipients whose account count is unknown'
+      : shared.people > 0 ? `Shared with ${people(shared.people)}` : 'Shared, nobody has joined yet',
+    ...(shared.inherited ? ['Access comes from the shared folder'] : []),
+    ...invite(shared),
+  ];
+  const alsoShared = (shared?: SharedWithPeople) => shared ? sharedDetails(shared) : [];
   switch (access.kind) {
     case 'private':
       return { label: 'Private', detail: 'Only you can open this', icon: 'i-lucide-lock' };
     case 'people':
       return {
-        label: access.people > 0 ? `Shared with ${access.people}` : 'Shared',
-        detail: [access.people > 0 ? `Shared with ${people(access.people)}` : 'Shared, nobody has joined yet', ...invite(access)].join('. '),
+        label: access.people > 0 && !access.unknownRecipients ? `Shared with ${people(access.people)}` : 'Shared',
+        detail: sharedDetails(access).join('. '),
         icon: 'i-lucide-users',
       };
     case 'link':

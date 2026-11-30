@@ -39,6 +39,39 @@ test.describe('documents in a Drive', () => {
   });
 
 
+  test('a duplicate title gets a new private document and an unavailable offline document stays closed', async ({ page, relayUrl }) => {
+    await prepareFreshSession(page, relayUrl);
+    await createDriveProfile(page);
+    await createDocument(page, 'test doc');
+    const first = page.url();
+    await typeInDocument(page, 'Original text');
+    await expectSaved(page);
+    const back = page.getByRole('link', { name: 'Back to folder' });
+    await back.click();
+    await chooseNew(page, 'Document');
+    const input = page.getByPlaceholder('Document name...');
+    await input.fill('test doc');
+    await input.press('Enter');
+    await expect(page.getByTestId('document-title')).toHaveText('test doc (2)');
+    await expect(documentBody(page)).toHaveText('');
+    await expect(page.getByTestId('access-badge')).toHaveText('Private');
+
+    await page.context().setOffline(true);
+    try {
+      await page.evaluate(hash => { location.hash = hash; }, new URL(first).hash);
+      await expect(documentBody(page)).toContainText('Original text');
+      await typeInDocument(page, ' while offline');
+      await expectSaved(page);
+      await page.evaluate(() => { location.hash = location.hash.replace(/[^/]+$/, 'Missing.irisdoc'); });
+      await expect(page.getByTestId('document-unavailable')).toContainText('unavailable offline');
+      await expect(documentBody(page)).toHaveCount(0);
+    } finally {
+      await page.context().setOffline(false);
+    }
+    await page.goto(first);
+    await expect(documentBody(page)).toContainText('Original text while offline');
+  });
+
   test('the folder grid previews saved pages, cells, questions and the first slide', async ({ page, relayUrl }, testInfo) => {
     await prepareFreshSession(page, relayUrl);
     await createDriveProfile(page);

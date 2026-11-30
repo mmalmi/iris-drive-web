@@ -98,6 +98,8 @@ export class DriveDocument {
   loading = $state(true);
   /** True when the folder could not be found after looking for a while. */
   missing = $state(false);
+  unavailable = $state(false);
+  offline = $state(false);
   /**
    * True when the document was deleted elsewhere while open here. Nothing
    * more is saved, and it cannot be changed, unless it comes back.
@@ -164,6 +166,23 @@ export class DriveDocument {
   #loadQueue: Promise<unknown> = Promise.resolve();
   #retryLoadTimer: ReturnType<typeof setTimeout> | undefined;
   #missedLoads = 0;
+  #readController = new AbortController();
+  #offlineNotice: ReturnType<typeof setTimeout> | undefined;
+  #connectionChanged = () => {
+    this.offline = !navigator.onLine;
+    clearTimeout(this.#offlineNotice);
+    if (this.offline && this.loading) {
+      this.#offlineNotice = setTimeout(() => { if (this.loading) this.unavailable = true; }, 1000);
+    }
+    this.#readController.abort();
+    this.#readController = new AbortController();
+    this.#missedLoads = 0;
+    if (!this.offline) {
+      this.unavailable = false;
+      this.missing = false;
+    }
+    void this.#loadStored(this.#currentRoot());
+  };
   #documentFound: () => void = () => {};
   #writerId = 'viewer';
   // The route can change before the editor is torn down; the document's place does not.
@@ -262,6 +281,8 @@ export class DriveDocument {
       if (!this.#isSaver) this.saveStatus = 'other-tab';
     }
 
+    window.addEventListener('online', this.#connectionChanged);
+    window.addEventListener('offline', this.#connectionChanged);
     document.addEventListener('visibilitychange', this.#handleVisibilityChange);
     window.addEventListener('pagehide', this.#saveBeforeLeaving);
     window.addEventListener('beforeunload', this.#handleBeforeUnload);
@@ -276,10 +297,11 @@ export class DriveDocument {
 
     await new Promise<void>((resolve) => {
       this.#documentFound = resolve;
-      void this.#loadStored(this.#currentRoot());
+      this.#connectionChanged();
     });
     if (this.#destroyed) return false;
     this.missing = false;
+    this.unavailable = false;
     this.loading = false;
     if (route.npub && route.treeName && !route.isPermalink) {
       void this.#connectLive({ scope: route.npub, treeName: route.treeName, path: [...route.path] });
@@ -332,6 +354,11 @@ export class DriveDocument {
   destroy(): void {
     // Set first: the page is being taken down, and the last save must not touch what it shows.
     this.#destroyed = true;
+    this.#readController.abort();
+    this.#documentFound();
+    clearTimeout(this.#offlineNotice);
+    window.removeEventListener('online', this.#connectionChanged);
+    window.removeEventListener('offline', this.#connectionChanged);
     this.#saveBeforeLeaving();
     this.#live?.destroy();
     this.presence.destroy();
@@ -660,7 +687,10 @@ export class DriveDocument {
   #loadStored(root: CID | null): Promise<unknown> {
     if (this.#retryLoadTimer) clearTimeout(this.#retryLoadTimer);
     this.#retryLoadTimer = undefined;
+    const controller = this.#readController;
     this.#loadQueue = this.#loadQueue.then(async () => {
+      if (controller.signal.aborted) return;
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(this.offline ? 4000 : 30_000)]);
       const session = this.#session;
       if (!session || this.#destroyed) return;
       const path = this.#documentPath;
@@ -668,11 +698,11 @@ export class DriveDocument {
       // The Drive could be read, and the folder is not in it.
       let absent = false;
       try {
-        const folder = root ? await getTree().resolvePath(root, path) : null;
+        const folder = root ? await getTree().resolvePath(root, path, signal) : null;
         if (folder?.type === LinkType.Dir) {
-          const list: TreeEntry[] = await getTree().listDirectory(folder.cid);
-          await session.load(list);
-          await this.#rememberAttachments(list);
+          const list: TreeEntry[] = await getTree().listDirectory(folder.cid, signal);
+          await session.load(list, signal);
+          void this.#rememberAttachments(list, signal).catch(() => {});
           await this.#options.onStored?.(list);
           if (!sameCid(this.folder, folder.cid)) this.folder = folder.cid;
           found = true;
@@ -680,7 +710,9 @@ export class DriveDocument {
           absent = !!root;
         }
       } catch (error) {
-        console.error('[Document] Could not read stored updates:', error);
+        if (controller.signal.aborted) return;
+        if (this.loading) this.unavailable = true;
+        if (!this.offline) console.warn('[Document] Could not read stored updates:', error);
       }
       if (this.#destroyed) return;
       if (found) {
@@ -698,11 +730,14 @@ export class DriveDocument {
       }
       if (found) {
         return;
+      } else if (this.offline) {
+        if (this.loading) this.unavailable = true;
       } else if (this.#missedLoads < MAX_MISSED_LOADS) {
         this.#missedLoads += 1;
         this.#retryLoadTimer = setTimeout(() => void this.#loadStored(this.#currentRoot()), 500);
       } else if (this.loading) {
-        this.missing = true;
+        this.missing = absent;
+        this.unavailable = !absent;
       }
     });
     return this.#loadQueue;
@@ -819,10 +854,10 @@ export class DriveDocument {
   }
 
   /** Attachments are addressed by content, so the same link works in a Drive and in a snapshot. */
-  async #rememberAttachments(list: TreeEntry[]): Promise<void> {
+  async #rememberAttachments(list: TreeEntry[], signal?: AbortSignal): Promise<void> {
     const folder = list.find(entry => entry.name === ATTACHMENTS_DIRECTORY && entry.type === LinkType.Dir);
     if (!folder) return;
-    for (const entry of await getTree().listDirectory(folder.cid)) {
+    for (const entry of await getTree().listDirectory(folder.cid, signal)) {
       if (entry.type !== LinkType.Dir && !this.attachmentUrls.has(entry.name)) {
         this.attachmentUrls.set(entry.name, getCidFileUrl(entry.cid, entry.name));
       }

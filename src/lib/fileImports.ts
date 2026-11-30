@@ -91,12 +91,13 @@ export async function openAsDocument(fileName: string, kind: DocumentKind): Prom
   const route = get(routeStore);
   if (!route.npub || !route.treeName) return;
   const folder = route.path.slice(0, -1);
-  const name = importedDocumentName(fileName, kind);
+  let name = importedDocumentName(fileName, kind);
   const root = get(treeRootStore);
   const existing = root ? await getTree().resolvePath(root, [...folder, name]).catch(() => null) : null;
   if (!existing || existing.type !== LinkType.Dir) {
-    const created = await createDocument(name.slice(0, -DOCUMENT_KINDS[kind].extension.length), kind);
+    const created = await createDocument(name.slice(0, -DOCUMENT_KINDS[kind].extension.length), kind, folder);
     if (!created) return;
+    name = created;
   }
   const params = new URLSearchParams();
   const key = route.params.get('k');

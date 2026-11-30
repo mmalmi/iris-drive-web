@@ -26,7 +26,7 @@ async function init() {
   // The account and the backend do not wait for the service worker: on a
   // first visit it is still installing. Only files served from /htree/ need
   // it, and their connection to it waits for it by itself.
-  const swPromise = initServiceWorker();
+  const swPromise = initServiceWorker().then(() => keepAppForOffline());
   const htreePromise = initHtreeApi();
   // Restore the stored account before the backend starts, so the backend and
   // its peer network start once with that account's key. Started first, they
@@ -38,7 +38,6 @@ async function init() {
   });
   await Promise.all([backendPromise, swPromise]);
   await htreePromise;
-  keepAppForOffline();
   await waitForRelayConnection();
 }
 

@@ -313,6 +313,11 @@
     {:else}
       {#await import('./YjsDocumentEditor.svelte') then { default: YjsDocumentEditor }}
         <YjsDocumentEditor dirName={documentFolder} />
+      {:catch}
+        <div class="flex-1 flex-center flex-col gap-3 text-text-2" role="status">
+          <p>The document editor could not load. Check your connection.</p>
+          <button class="btn-ghost" onclick={() => window.location.reload()}>Reload</button>
+        </div>
       {/await}
     {/if}
   {/key}

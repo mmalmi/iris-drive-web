@@ -288,6 +288,39 @@ describe('document storage in a Drive folder', { timeout: 30_000 }, () => {
     }
   });
 
+  it('retries the same saved batches after an offline directory or content miss', async () => {
+    const drive = new SimulatedDrive();
+    const writer = await drive.addDevice();
+    writer.type('Kept text');
+    await writer.session.save();
+    const entries = await writer.documentEntries();
+    const reopened = new Y.Doc();
+    let failure: 'directory' | 'content' | null = 'directory';
+    const session = new DocumentSession({
+      ydoc: reopened, writerId: 'reader', commit: async () => {},
+      tree: {
+        listDirectory: (cid, signal) => {
+          if (failure === 'directory') throw new Error('Offline');
+          return drive.tree.listDirectory(cid, signal);
+        },
+        readFile: cid => failure === 'content' ? Promise.resolve(null) : drive.tree.readFile(cid),
+      },
+    });
+    try {
+      await expect(session.load(entries)).rejects.toThrow('Offline');
+      failure = 'content';
+      await expect(session.load(entries)).rejects.toThrow();
+      expect(reopened.getText('body').toString()).toBe('');
+      failure = null;
+      await session.load(entries);
+      expect(reopened.getText('body').toString()).toBe('Kept text');
+      expect(await session.load(entries)).toBe(0);
+    } finally {
+      session.destroy();
+      reopened.destroy();
+    }
+  });
+
   it('continues in the folders an earlier session of the same device left behind', async () => {
     const drive = new SimulatedDrive();
     const writer = await drive.addDevice({ maxChanges: 3 });

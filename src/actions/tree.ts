@@ -6,7 +6,7 @@ import { documentFolderName, type DocumentKind } from '../lib/documentNames';
 import { parseRoute } from '../utils/route';
 import { toHex, LinkType } from '@hashtree/core';
 import type { CID } from '@hashtree/core';
-import { saveHashtree, useNostrStore } from '../nostr';
+import { saveHashtree, saveOwnTreeRoot, useNostrStore } from '../nostr';
 import { nip19 } from 'nostr-tools';
 import { getTree } from '../store';
 import { autosaveIfOwn } from '../nostr';
@@ -16,6 +16,11 @@ import { activeNostrIdentityRootScope, isEditableDriveRouteScope } from '../driv
 import { setEntryForDriveRoute } from '../drive/profileDriveRouteEntry';
 import { activeShareScope } from '../drive/shareScope';
 import { captureRouteWriteGuard } from '../lib/routeWriteGuard';
+import { get } from 'svelte/store';
+import { withDriveRootLock } from '../lib/driveRootTabs';
+import { sameCid } from '../drive/profileDrivePathKindMetadata';
+import { acceptedShares } from '../drive/shareLibrary';
+import { linkShares } from '../drive/linkShares';
 import { inTurn } from '../lib/driveWrites';
 import { freeName } from '../lib/driveClipboard';
 import { withModifiedAt } from '../lib/modifiedAt';
@@ -170,12 +175,53 @@ async function copyBeside(path: string[]): Promise<string | null> {
   return copyName;
 }
 
-/** A document is a folder named for it; the editor fills it on the first save. */
-export async function createDocument(title: string, kind: DocumentKind = 'document'): Promise<string | null> {
-  const folderName = documentFolderName(title, kind);
+/** New documents get their own name, including when an older share still uses its path. */
+export async function createDocument(title: string, kind: DocumentKind = 'document', parentPath = getCurrentPathFromUrl()): Promise<string | null> {
   if (!title.trim()) return null;
-  await createFolder(folderName);
-  return folderName;
+  if (title.includes('/')) throw new Error('A name cannot have / in it.');
+  const { npub: scope, treeName } = parseRoute();
+  const isCurrent = captureRouteWriteGuard();
+  if (!scope || !treeName) return null;
+  const tree = getTree();
+  const requested = documentFolderName(title, kind);
+  return inTurn(() => withDriveRootLock(scope, treeName, async () => {
+    if (!isCurrent()) return null;
+    const state = useNostrStore.getState();
+    const profile = activeNostrIdentityRootScope(state);
+    const prefix = parentPath.length ? parentPath.join('/') + '/' : '';
+    const taken = new Set<string>();
+    const reservePath = (path?: string) => {
+      if (path?.startsWith(prefix)) taken.add(path.slice(prefix.length).split('/')[0]);
+    };
+    if (treeName === 'main' && profile) {
+      if (scope === profile) {
+        for (const share of get(acceptedShares)) {
+          if (share.local_profile_id === profile && share.folder.owner_profile_id === profile) reservePath(share.folder.source_path);
+        }
+      }
+      for (const link of get(linkShares)) {
+        if (link.profile === profile && (link.share ?? profile) === scope && link.access !== 'off') reservePath(link.path);
+      }
+    }
+
+    const { cid: empty } = await tree.putDirectory([]);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (!isCurrent()) return null;
+      const root = getCurrentRootCid();
+      if (!root && (parentPath.length || scope !== profile || treeName !== 'main')) throw new Error('Wait for this folder to load before creating a document.');
+      const base = root ?? empty;
+      const parent = parentPath.length ? await tree.resolvePath(base, parentPath) : { type: LinkType.Dir, cid: base };
+      if (parent?.type !== LinkType.Dir) throw new Error('The folder could not be opened.');
+      const entries = await tree.listDirectory(parent.cid);
+      const name = freeName(requested, new Set([...taken, ...entries.map(entry => entry.name)]));
+      const next = await setEntryForDriveRoute(tree, base, parentPath, name, { cid: empty, size: 0, type: LinkType.Dir }, { npub: scope, treeName }, state);
+      if (!isCurrent()) return null;
+      if (!sameCid(getCurrentRootCid() ?? undefined, root ?? undefined)) continue;
+      if (!saveOwnTreeRoot(scope, treeName, next)) throw new Error('You cannot create a document in this folder.');
+      return name;
+    }
+    throw new Error('The folder changed. Try creating the document again.');
+  }));
 }
 
 // Create a new tree (top-level folder on nostr or local)

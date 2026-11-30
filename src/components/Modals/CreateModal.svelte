@@ -3,7 +3,7 @@
    * Modal for creating new files, folders, or trees
    */
   import type { TreeVisibility } from '@hashtree/core';
-  import { DOCUMENT_KINDS, type DocumentKind } from '../../lib/documentNames';
+  import { DOCUMENT_KINDS, isDocumentFolderName, type DocumentKind } from '../../lib/documentNames';
 
   export type ModalType = 'file' | 'folder' | 'tree' | DocumentKind;
 
@@ -30,7 +30,8 @@
 </script>
 
 <script lang="ts">
-  import { createFile, createFolder, createTree, createDocument } from '../../actions';
+  import { createFile, createFolder, createTree, createDocument, getCurrentPathFromUrl, buildRouteUrl } from '../../actions';
+  import { toast } from '../../stores/toast';
   import { routeStore } from '../../stores';
   import VisibilityPicker from '@iris/hashtree-app/VisibilityPicker.svelte';
   import MakePublicDialog from './MakePublicDialog.svelte';
@@ -92,14 +93,20 @@
       close();
     } else if (isDocument) {
       isCreating = true;
-      const folderName = route.npub && route.treeName ? await createDocument(name, documentKind!.kind) : null;
-      close();
-      if (folderName) {
-        const newPath = [...route.path, folderName].map(encodeURIComponent).join('/');
-        const linkKeyParam = route.params.get('k') ? `?k=${route.params.get('k')}` : '';
-        window.location.hash = `/${route.npub}/${route.treeName}/${newPath}${linkKeyParam}`;
+      try {
+        const { npub, treeName, params } = route;
+        const path = getCurrentPathFromUrl();
+        const parent = isDocumentFolderName(path.at(-1)) ? path.slice(0, -1) : path;
+        const folderName = await createDocument(name, documentKind!.kind, parent);
+        if (folderName) {
+          close();
+          window.location.hash = buildRouteUrl(npub, treeName, [...parent, folderName], undefined, params.get('k'));
+        }
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : 'Could not create the document.');
+      } finally {
+        isCreating = false;
       }
-      isCreating = false;
     } else if (isFolder) {
       isCreating = true;
       await createFolder(name);

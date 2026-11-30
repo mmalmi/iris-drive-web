@@ -196,51 +196,50 @@ export class DocumentSession {
    * Applies every stored update in the document folder that has not been
    * applied yet. Returns how many files were new.
    */
-  async load(documentEntries: readonly TreeEntry[]): Promise<number> {
+  async load(documentEntries: readonly TreeEntry[], signal?: AbortSignal): Promise<number> {
     const files: Array<{ cid: CID; own: boolean }> = [];
     const ownGenerations = new Map<number, number>();
 
     const updates = documentEntries.find(entry => entry.name === UPDATES_DIRECTORY && !isFile(entry));
-    if (updates && this.markWalked(updates.cid)) {
-      for (const folder of await this.tree.listDirectory(updates.cid)) {
-        if (isFile(folder)) {
-          files.push({ cid: folder.cid, own: false });
-          continue;
-        }
-        const generation = this.ownGeneration(folder.name);
-        // Listing an unchanged folder again would find nothing new.
-        if (generation === null && !this.markWalked(folder.cid)) continue;
-        const entries = await this.tree.listDirectory(folder.cid);
-        if (generation !== null) {
-          ownGenerations.set(generation, entries.filter(entry => isFile(entry) && entry.name !== BASE_FILE).length);
-        }
-        for (const entry of entries) {
-          if (isFile(entry)) files.push({ cid: entry.cid, own: generation !== null });
-        }
+    if (!updates || this.walked.has(cidKey(updates.cid))) return 0;
+    const completed = [cidKey(updates.cid)];
+    for (const folder of await this.tree.listDirectory(updates.cid, signal)) {
+      if (isFile(folder)) {
+        files.push({ cid: folder.cid, own: false });
+        continue;
       }
-      this.adoptOwnFolders(ownGenerations);
+      const generation = this.ownGeneration(folder.name);
+      const key = cidKey(folder.cid);
+      if (generation === null && this.walked.has(key)) continue;
+      const entries = await this.tree.listDirectory(folder.cid, signal);
+      if (generation === null) completed.push(key);
+      else ownGenerations.set(generation, entries.filter(entry => isFile(entry) && entry.name !== BASE_FILE).length);
+      for (const entry of entries) {
+        if (isFile(entry)) files.push({ cid: entry.cid, own: generation !== null });
+      }
     }
 
+    // A missing batch is not a blank document. Commit the read only once every batch is available.
     const unseen = files.filter(file => !this.seen.has(cidKey(file.cid)));
-    if (unseen.length === 0) return 0;
-    const contents = await mapLimited(unseen, READ_CONCURRENCY, file => this.tree.readFile(file.cid));
-    const updatesToApply: Uint8Array[] = [];
-    unseen.forEach((file, index) => {
-      const data = contents[index];
-      // A file that cannot be read yet is tried again on the next load.
-      if (!data) {
-        this.walked.clear();
-        return;
-      }
-      this.seen.add(cidKey(file.cid));
-      updatesToApply.push(data);
-      if (!file.own) this.lastForeignAt = this.now();
+    const contents = await mapLimited(unseen, READ_CONCURRENCY, async file => {
+      signal?.throwIfAborted();
+      const data = await this.tree.readFile(file.cid);
+      if (!data) throw new Error('Document changes are not available on this device yet.');
+      return data;
     });
-    if (updatesToApply.length === 0) return 0;
-    const merged = updatesToApply.length === 1 ? updatesToApply[0] : Y.mergeUpdates(updatesToApply);
-    this.noteStored(merged);
-    Y.applyUpdate(this.ydoc, merged, STORED_ORIGIN);
-    return updatesToApply.length;
+    signal?.throwIfAborted();
+    if (contents.length) {
+      const merged = contents.length === 1 ? contents[0] : Y.mergeUpdates(contents);
+      Y.applyUpdate(this.ydoc, merged, STORED_ORIGIN);
+      this.noteStored(merged);
+    }
+    this.adoptOwnFolders(ownGenerations);
+    for (const key of completed) this.walked.add(key);
+    for (const file of unseen) {
+      this.seen.add(cidKey(file.cid));
+      if (!file.own) this.lastForeignAt = this.now();
+    }
+    return contents.length;
   }
 
   /**
@@ -354,13 +353,6 @@ export class DocumentSession {
   private changeName(mark: string): string {
     this.sequence += 1;
     return changeFileName(this.now(), this.sequence, mark);
-  }
-
-  private markWalked(cid: CID): boolean {
-    const key = cidKey(cid);
-    if (this.walked.has(key)) return false;
-    this.walked.add(key);
-    return true;
   }
 
   /** Storage may hold folders from an earlier session of this device; continue after them. */
