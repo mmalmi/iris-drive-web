@@ -100,6 +100,9 @@ export class DriveDocument {
   missing = $state(false);
   unavailable = $state(false);
   offline = $state(false);
+  get unavailableMessage(): string {
+    return this.offline ? 'This document is unavailable offline. Connect to open it.' : 'Waiting for the document’s saved changes.';
+  }
   /**
    * True when the document was deleted elsewhere while open here. Nothing
    * more is saved, and it cannot be changed, unless it comes back.
@@ -702,8 +705,11 @@ export class DriveDocument {
         if (folder?.type === LinkType.Dir) {
           const list: TreeEntry[] = await getTree().listDirectory(folder.cid, signal);
           await session.load(list, signal);
-          void this.#rememberAttachments(list, signal).catch(() => {});
-          await this.#options.onStored?.(list);
+          void this.#rememberAttachments(list, signal).then(() => {
+            if (!this.#destroyed) return this.#options.onStored?.(list);
+          }).catch(error => {
+            if (!signal.aborted) console.warn('[Document] Could not load attachments:', error);
+          });
           if (!sameCid(this.folder, folder.cid)) this.folder = folder.cid;
           found = true;
         } else {

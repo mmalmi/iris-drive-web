@@ -93,7 +93,9 @@
     </DocumentHeader>
   {/if}
 
-  {#if drive.loading && drive.missing}
+  {#if drive.loading && drive.unavailable}
+    <div role="status" class="flex-1 flex-center text-text-3 text-sm" data-testid="document-unavailable">{drive.unavailableMessage}</div>
+  {:else if drive.loading && drive.missing}
     <div class="flex-1 flex-center text-text-3 text-sm" data-testid="document-missing">Form not found</div>
   {:else if !ready}
     <div class="flex-1 flex-center text-text-3" data-testid="document-loading">

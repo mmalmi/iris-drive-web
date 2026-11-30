@@ -144,13 +144,13 @@ export function itemAccess(options: ItemAccessOptions): ItemAccess | null {
 export function describeItemAccess(access: ItemAccess): { label: string; detail: string; icon: string } {
   const people = (count: number) => (count === 1 ? '1 person' : `${count} people`);
   const invite = (shared: SharedWithPeople) => (shared.invite ? ['People with the invite link can join'] : []);
-  const sharedDetails = (shared: SharedWithPeople) => [
+  const sharedDetails = (shared: SharedWithPeople, besideLink = false) => [
     shared.unknownRecipients ? 'Shared access includes recipients whose account count is unknown'
-      : shared.people > 0 ? `Shared with ${people(shared.people)}` : 'Shared, nobody has joined yet',
+      : shared.people > 0 ? `Shared with ${people(shared.people)}` : besideLink ? 'Shared with people, nobody has joined yet' : 'Shared, nobody has joined yet',
     ...(shared.inherited ? ['Access comes from the shared folder'] : []),
     ...invite(shared),
   ];
-  const alsoShared = (shared?: SharedWithPeople) => shared ? sharedDetails(shared) : [];
+  const alsoShared = (shared?: SharedWithPeople) => shared ? sharedDetails(shared, true) : [];
   switch (access.kind) {
     case 'private':
       return { label: 'Private', detail: 'Only you can open this', icon: 'i-lucide-lock' };

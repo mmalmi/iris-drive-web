@@ -70,7 +70,7 @@ export class LivePresence {
   constructor(ydoc: Y.Doc, user: PresenceUser) {
     this.awareness = new Awareness(ydoc);
     this.awareness.setLocalState({ user });
-    this.awareness.on('change', this.#refresh);
+    this.awareness.on('change', this.#onChange);
   }
 
   get user(): PresenceUser {
@@ -78,7 +78,9 @@ export class LivePresence {
   }
 
   setUser(user: PresenceUser): void {
+    const before = this.user;
     this.set('user', user);
+    if (before.key !== user.key || before.id !== user.id) this.#refresh();
   }
 
   /** Says where this copy is, for the others. Nothing is sent when nothing changed. */
@@ -89,7 +91,7 @@ export class LivePresence {
   }
 
   destroy(): void {
-    this.awareness.off('change', this.#refresh);
+    this.awareness.off('change', this.#onChange);
     this.awareness.destroy();
   }
 
@@ -102,6 +104,11 @@ export class LivePresence {
   refresh(): void {
     this.#refresh();
   }
+
+  // Cursor updates can arrive while the editor toolbar renders. This tab is excluded from both lists.
+  readonly #onChange = (change: { added: number[]; updated: number[]; removed: number[] }): void => {
+    if ([...change.added, ...change.updated, ...change.removed].some(id => id !== this.awareness.clientID)) this.#refresh();
+  };
 
   readonly #refresh = (): void => {
     const own = this.awareness.clientID;

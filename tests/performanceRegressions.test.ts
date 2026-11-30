@@ -307,7 +307,7 @@ describe('performance and scaling regressions', () => {
       scope: SHARE_ID, treeName: 'main', path: ['doc.txt'], profileId: PROFILE_ID, appKeyPubkey: ownerPk, records: [record],
     });
     expect(lookup(['doc.txt'])).toEqual(direct);
-    expect(direct).toEqual({ kind: 'people', people: 1 });
+    expect(direct).toEqual({ kind: 'people', people: 1, inherited: true });
   });
 
   it('stores precompressed media without re-deflating in ZIP exports while deflating text', async () => {

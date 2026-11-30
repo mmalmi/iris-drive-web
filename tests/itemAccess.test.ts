@@ -14,6 +14,7 @@ function record(overrides: Partial<AcceptedShareRecord> & { source?: string; own
     invite_payload: '',
     shortcuts: [],
     folder: {
+      share_id: SHARE,
       owner_profile_id: overrides.owner ?? ME,
       source_path: overrides.source ?? 'Plans',
       display_name: 'Plans',

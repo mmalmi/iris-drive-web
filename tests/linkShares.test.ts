@@ -37,7 +37,7 @@ function shared(source: string, overrides: Partial<AcceptedShareRecord> & { owne
     accepted_at: 1,
     invite_payload: '',
     shortcuts: [],
-    folder: { owner_profile_id: overrides.owner ?? ME, source_path: source, display_name: 'Trip' } as AcceptedShareRecord['folder'],
+    folder: { share_id: SHARE, owner_profile_id: overrides.owner ?? ME, source_path: source, display_name: 'Trip' } as AcceptedShareRecord['folder'],
     ...overrides,
   };
 }
@@ -152,7 +152,7 @@ describe('items shared with people that also open by link', () => {
     const inMyDrive = itemAccess({ ...owner, scope: ME, path: ['Trip'] });
     expect(inMyDrive).toEqual({ kind: 'link', shared: { people: 0, invite: true } });
     // The owner works inside the shared folder: the same answer there.
-    expect(itemAccess({ ...owner, scope: SHARE, path: ['plan.txt'] })).toEqual(inMyDrive);
+    expect(itemAccess({ ...owner, scope: SHARE, path: ['plan.txt'] })).toEqual({ kind: 'link', shared: { people: 0, invite: true, inherited: true } });
     expect(describeItemAccess(inMyDrive!)).toEqual({
       label: 'Anyone with the link',
       detail: 'Anyone with the link can view this. Shared with people, nobody has joined yet. People with the invite link can join',
@@ -164,7 +164,7 @@ describe('items shared with people that also open by link', () => {
     // Someone the folder is shared with sees what its admin told them.
     const guestView = { treeName: 'main', profileId: ME, records: [shared('Theirs', { owner: GUEST })] };
     expect(itemAccess({ ...guestView, scope: SHARE, path: ['a.txt'], linkShares: [link({ share: SHARE, path: '', profile: GUEST, key: '' })] }))
-      .toEqual({ kind: 'link', shared: { people: 0 } });
+      .toEqual({ kind: 'link', shared: { people: 0, inherited: true } });
     expect(itemAccess({ ...guestView, scope: SHARE, path: ['a.txt'], linkShares: [] })?.kind).toBe('people');
   });
 

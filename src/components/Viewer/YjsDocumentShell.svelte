@@ -143,7 +143,7 @@
       <div class="document-page" bind:this={pageElement}>
         {#if loading && drive.unavailable}
           <div class="flex items-center justify-center min-h-[40vh] text-text-3 text-sm" role="status" data-testid="document-unavailable">
-            {drive.offline ? 'This document is unavailable offline. Connect to open it.' : 'Waiting for the document’s saved changes.'}
+            {drive.unavailableMessage}
           </div>
         {:else if loading && missing}
           <div class="flex items-center justify-center min-h-[40vh] text-text-3 text-sm" data-testid="document-missing">

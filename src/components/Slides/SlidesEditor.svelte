@@ -521,7 +521,9 @@
 
   {#if !editorState}
     <div class="flex-1 flex items-center justify-center text-text-3 text-sm">
-      {#if drive.loading && drive.missing}
+      {#if drive.loading && drive.unavailable}
+    <div role="status" class="flex-1 flex-center text-text-3 text-sm" data-testid="document-unavailable">{drive.unavailableMessage}</div>
+  {:else if drive.loading && drive.missing}
         <span data-testid="document-missing">Presentation not found</span>
       {:else}
         <span class="i-lucide-loader-2 animate-spin" data-testid="document-loading"></span>
