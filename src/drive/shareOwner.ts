@@ -225,10 +225,22 @@ export async function addPersonToShare(
   displayName?: string,
 ): Promise<void> {
   const { secretKey } = ownerContext();
-  ownRecord(shareId);
+  const currentRecord = ownRecord(shareId);
   const { findShareRecipient } = await import('./sharePersonLookup');
   const resolved = await findShareRecipient(pubkey);
   if (!resolved) throw new NoDevicesFoundError();
+  if (resolved.profile_id === currentRecord.folder.owner_profile_id) {
+    throw new Error('This person already owns the folder');
+  }
+  const existingDevices = Object.values(currentRecord.folder.access?.devices ?? {})
+    .filter((device) => device.profile_id === resolved.profile_id)
+    .map((device) => device.pubkey);
+  if (existingDevices.length > 0) {
+    const known = new Set([...resolved.app_pubkeys, ...resolved.linked_social_pubkeys]);
+    if (!existingDevices.some((devicePubkey) => known.has(devicePubkey))) {
+      throw new Error('Could not verify this person matches the existing member');
+    }
+  }
   const recipient = { ...resolved, display_name: displayName?.trim() || resolved.display_name };
   // One change at a time: each builds on the access list the one before produced.
   const change = accessChanges.then(() => applyAccessChange(
@@ -256,8 +268,8 @@ export function approveJoinRequest(event: Event): Promise<void> {
     for (const record of ownRecords(session.profileId)) {
       const link = record.join_links?.find((item) => shareJoinLinkPubkey(item) === event.pubkey);
       if (!link) continue;
-      const { recipients, profileId, requester } = shareRecipientsFromJoinRequest(link, event);
-      if (!joinRequestNeedsApproval(record.folder, profileId, requester)) return;
+      const { recipients, profileId, requester, knownPubkeys } = shareRecipientsFromJoinRequest(link, event);
+      if (!joinRequestNeedsApproval(record.folder, profileId, requester, { linkRole: link.role, knownPubkeys })) return;
       await applyAccessChange(record.share_id, addShareRecipients(record.folder, secretKey, recipients, now()));
       return;
     }

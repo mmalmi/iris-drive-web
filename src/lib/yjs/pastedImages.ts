@@ -11,25 +11,39 @@
  */
 import type { Editor } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { fetchBoundedImageBlob } from '../pictures';
 import { ATTACHMENT_SCHEME } from './imageAttachments';
 
 /** Largest picture a document takes. */
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
 /** Attachment names are generated (`<time>-<random>.<ext>`); nothing else is rewritten. */
-const COPIED_ATTACHMENT = /src="attachments:([a-z0-9][a-z0-9._-]*)"/gi;
+const COPIED_IMG_TAG = /<img\b[^>]*>/gi;
+const COPIED_ATTACHMENT = /\bsrc="attachments:([a-z0-9][a-z0-9._-]*)"/i;
 
 /**
  * Copied HTML names pictures by where this browser can load them, so that
  * another document or another app can fetch them, and keeps the name.
  */
 export function rewriteCopiedHtml(html: string, urlFor: (filename: string) => string | undefined, base: string): string {
-  return html.replace(COPIED_ATTACHMENT, (whole, filename: string) => {
+  return html.replace(COPIED_IMG_TAG, (tag) => tag.replace(COPIED_ATTACHMENT, (whole, filename: string) => {
     const url = urlFor(filename);
     if (!url) return whole;
     const absolute = new URL(url, base).href;
     return `src="${absolute.replace(/"/g, '&quot;')}" data-iris-attachment="${filename}"`;
-  });
+  }));
+}
+
+/** Collects non-attachment image sources present in pasted/dropped HTML so only local pastes are imported. */
+export function htmlForeignImageSources(html: string | null | undefined): Set<string> {
+  const sources = new Set<string>();
+  if (!html || typeof DOMParser === 'undefined') return sources;
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  for (const img of doc.querySelectorAll('img[src]')) {
+    const src = img.getAttribute('src')?.trim();
+    if (src && isForeignImageSrc(src)) sources.add(src);
+  }
+  return sources;
 }
 
 /** True for a picture this document does not hold itself. */
@@ -75,28 +89,26 @@ function nameFor(src: string, type: string): string {
 }
 
 async function fetchPicture(src: string): Promise<File | null> {
-  try {
-    const response = await fetch(src, { credentials: 'omit' });
-    if (!response.ok) return null;
-    const blob = await response.blob();
-    if (!blob.type.startsWith('image/') || blob.size === 0 || blob.size > MAX_IMAGE_BYTES) return null;
-    return new File([blob], nameFor(src, blob.type), { type: blob.type });
-  } catch {
-    return null;
-  }
+  const blob = await fetchBoundedImageBlob(src, MAX_IMAGE_BYTES);
+  if (!blob) return null;
+  return new File([blob], nameFor(src, blob.type), { type: blob.type });
 }
 
 export interface ForeignImageImport {
   /** Stores a picture in this document; resolves to its attachment name. */
   store: (file: File) => Promise<string>;
+  /** Only import sources present in the local user's paste/drop, never collaborator-injected nodes. */
+  allowedSources?: ReadonlySet<string>;
   /** Told how many pictures could not be brought in. */
   onMissing?: (count: number) => void;
 }
 
-function foreignSources(doc: ProseMirrorNode): Set<string> {
+function foreignSources(doc: ProseMirrorNode, allowedSources?: ReadonlySet<string>): Set<string> {
   const sources = new Set<string>();
   doc.descendants((node) => {
-    if (node.type.name === 'image' && isForeignImageSrc(node.attrs.src)) sources.add(node.attrs.src);
+    if (node.type.name === 'image' && isForeignImageSrc(node.attrs.src)) {
+      if (!allowedSources || allowedSources.has(node.attrs.src)) sources.add(node.attrs.src);
+    }
   });
   return sources;
 }
@@ -124,7 +136,7 @@ function replaceSource(editor: Editor, src: string, next: string | null): void {
  */
 export async function importForeignImages(editor: Editor, options: ForeignImageImport): Promise<void> {
   let missing = 0;
-  for (const src of foreignSources(editor.state.doc)) {
+  for (const src of foreignSources(editor.state.doc, options.allowedSources)) {
     const file = await fetchPicture(src);
     if (editor.isDestroyed) return;
     let stored: string | null = null;

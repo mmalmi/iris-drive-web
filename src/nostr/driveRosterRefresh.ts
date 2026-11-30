@@ -378,6 +378,62 @@ function rosterAuthorityAuthors(projection: NostrIdentityRosterProjection): stri
     .sort();
 }
 
+/**
+ * Groups roster operations into disjoint causal chains rooted at each valid
+ * self-signed bootstrap for `profileId`. Prevents an unrelated backdated
+ * bootstrap (`created_at: 1`) from shadowing a legitimate profile's chain
+ * during unanchored lookup or recovery.
+ */
+export function partitionRosterOpsByBootstrap(
+  profileId: NostrIdentityId,
+  rosterOps: readonly SignedNostrIdentityRosterOp[],
+): SignedNostrIdentityRosterOp[][] {
+  const opsById = new Map<string, SignedNostrIdentityRosterOp>();
+  for (const op of rosterOps) {
+    if (op.content.profile_id === profileId) opsById.set(op.op_id, op);
+  }
+  const allOps = [...opsById.values()];
+  const bootstraps = allOps.filter((op) => isBootstrapForProfile(profileId, op));
+  if (bootstraps.length <= 1) {
+    return allOps.length > 0 ? [allOps.sort(compareRosterOps)] : [];
+  }
+
+  const rootsMemo = new Map<string, Set<string>>();
+  const visiting = new Set<string>();
+  const rootsOf = (opId: string): Set<string> => {
+    const cached = rootsMemo.get(opId);
+    if (cached) return cached;
+    if (visiting.has(opId)) return new Set();
+    const op = opsById.get(opId);
+    if (!op) return new Set();
+    if (isBootstrapForProfile(profileId, op)) {
+      const single = new Set([op.op_id]);
+      rootsMemo.set(opId, single);
+      return single;
+    }
+    visiting.add(opId);
+    const roots = new Set<string>();
+    for (const parentId of op.content.parents ?? []) {
+      for (const rootId of rootsOf(parentId)) roots.add(rootId);
+    }
+    visiting.delete(opId);
+    rootsMemo.set(opId, roots);
+    return roots;
+  };
+
+  const components = new Map<string, SignedNostrIdentityRosterOp[]>();
+  for (const bootstrap of bootstraps) components.set(bootstrap.op_id, []);
+  for (const op of allOps) {
+    const roots = rootsOf(op.op_id);
+    if (roots.size !== 1) continue;
+    const [rootId] = roots;
+    components.get(rootId!)?.push(op);
+  }
+  return [...components.values()]
+    .filter((group) => group.length > 0)
+    .map((group) => group.sort(compareRosterOps));
+}
+
 function isBootstrapForProfile(
   profileId: NostrIdentityId,
   signed: SignedNostrIdentityRosterOp,

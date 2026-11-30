@@ -4,6 +4,8 @@ import { isError, isMatrix, type Value } from '../../values';
 import { defineFunction as define, type FnContext } from '../evaluate';
 import { err, flatten, int, num, plain } from '../helpers';
 
+const MAX_DATE_SERIAL = 2_958_465; // 9999-12-31
+
 /** A date given as a number or as text such as "2026-11-13". */
 function serial(value: Value, ctx: FnContext): number {
   const scalar = plain(value, ctx);
@@ -13,7 +15,9 @@ function serial(value: Value, ctx: FnContext): number {
     return parsed.serial;
   }
   const number = num(scalar, ctx);
-  if (number < 0) throw err('#NUM!', 'Dates cannot be negative');
+  if (!Number.isFinite(number) || number < 0 || number > MAX_DATE_SERIAL) {
+    throw err('#NUM!', 'That date is out of range');
+  }
   return number;
 }
 
@@ -177,6 +181,7 @@ define('WORKDAY', {
     const step = left < 0 ? -1 : 1;
     while (left !== 0) {
       current += step;
+      if (current < 0 || current > MAX_DATE_SERIAL) throw err('#NUM!', 'That date is out of range');
       if (isWorkday(current, off)) left -= step;
     }
     return current;

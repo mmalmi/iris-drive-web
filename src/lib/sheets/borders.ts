@@ -1,6 +1,6 @@
 /** Border lines: how they are written down, and drawing them along cells. */
 import type { Rect } from './address';
-import type { Book, Sheet, StylePatch } from './model';
+import { isSafeHexColor, type Book, type Sheet, type StylePatch } from './model';
 
 /** Kinds of border line: thin, medium, thick, dashed, dotted. */
 export type BorderKind = 's' | 'm' | 'k' | 'd' | 'o';
@@ -12,9 +12,10 @@ export interface BorderLine {
 }
 
 export function readBorder(value: string | undefined): BorderLine | null {
-  if (!value) return null;
+  if (typeof value !== 'string' || !value) return null;
   const kind = value[0] as BorderKind;
-  return { kind: 'smkdo'.includes(kind) ? kind : 's', color: value.slice(1) };
+  const rawColor = value.slice(1);
+  return { kind: 'smkdo'.includes(kind) ? kind : 's', color: isSafeHexColor(rawColor) ? rawColor : '' };
 }
 
 export type BorderPlace = 'all' | 'outer' | 'inner' | 'horizontal' | 'vertical' | 'top' | 'bottom' | 'left' | 'right' | 'none';

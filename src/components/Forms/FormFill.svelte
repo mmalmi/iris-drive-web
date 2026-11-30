@@ -63,7 +63,7 @@
     if (missing.size > 0) {
       checkedMissing = true;
       const first = form.questions.find((question) => missing.has(question.id));
-      if (first) document.querySelector<HTMLElement>(`[data-answer="${first.id}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (first) document.querySelector<HTMLElement>(`[data-answer="${CSS.escape(first.id)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       return;
     }
     const inbox = form.inbox;

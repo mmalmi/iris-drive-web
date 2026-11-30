@@ -279,7 +279,7 @@ async function sendNow(me: Account, report: DeviceStorageReport, always: boolean
 
 async function receive(event: Event): Promise<void> {
   const me = account();
-  if (!me || accountKey(me) !== current) return;
+  if (!me || accountKey(me) !== current || !me.devices.includes(event.pubkey)) return;
   if ((newest.get(event.pubkey) ?? -1) >= event.created_at) return;
   const report = await openDeviceStorageEvent(event, me.profile, me.secretKey);
   if (import.meta.env.VITE_TEST_MODE) console.log(`[deviceStorage] got ${report ? `${report.held_bytes}/${report.file_bytes}` : 'unreadable'} from ${event.pubkey.slice(0, 8)} at ${event.created_at}`);

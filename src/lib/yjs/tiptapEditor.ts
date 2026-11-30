@@ -1,4 +1,4 @@
-import { Editor } from '@tiptap/core';
+import { Editor, mergeAttributes } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -11,9 +11,34 @@ import { Color, TextStyle } from '@tiptap/extension-text-style';
 import Highlight from '@tiptap/extension-highlight';
 import * as Y from 'yjs';
 import { CommentMark, createCommentsStore, type CommentsStore } from '../comments';
-import { htmlIsOnlyPictures, imageFiles, importForeignImages, rewriteCopiedHtml } from './pastedImages';
+import { ATTACHMENT_SCHEME } from './imageAttachments';
+import { htmlForeignImageSources, htmlIsOnlyPictures, imageFiles, importForeignImages, rewriteCopiedHtml } from './pastedImages';
 import type { CommentsState } from '../comments/types';
 import type { LivePresence } from './presence.svelte';
+
+const SAFE_LINK_HREF_RE = /^(?:https?:\/\/|mailto:|tel:)/i;
+
+function isAllowedDocumentLinkUri(url: string): boolean {
+  const trimmed = url.trim();
+  return trimmed.length > 0 && !/[\u0000-\u001f\u007f]/.test(trimmed) && SAFE_LINK_HREF_RE.test(trimmed);
+}
+
+/**
+ * Only render `attachments:` images in the live DOM so collaborator-inserted
+ * or pasted foreign URLs never trigger direct unproxied browser requests.
+ */
+const SafeDocumentImage = Image.extend({
+  addInputRules() {
+    return [];
+  },
+  renderHTML({ HTMLAttributes }) {
+    const attrs = mergeAttributes(this.options.HTMLAttributes, HTMLAttributes);
+    if (typeof attrs.src !== 'string' || !attrs.src.startsWith(ATTACHMENT_SCHEME)) {
+      delete attrs.src;
+    }
+    return ['img', attrs];
+  },
+});
 
 /** Transaction origin of restoring an earlier version: the editor's undo takes it back in one step. */
 export const VERSION_ORIGIN = 'version-restore';
@@ -97,7 +122,13 @@ export function createYjsTiptapEditor(options: CreateYjsTiptapEditorOptions): Yj
     element: options.element,
     extensions: [
       // A click on a link while writing puts the cursor in it; the link opens from the bubble that then shows.
-      StarterKit.configure({ undoRedo: false, link: { openOnClick: false } }),
+      StarterKit.configure({
+        undoRedo: false,
+        link: {
+          openOnClick: false,
+          isAllowedUri: (url) => isAllowedDocumentLinkUri(url),
+        },
+      }),
       Placeholder.configure({ placeholder: options.canEdit ? 'Start writing…' : '' }),
       Collaboration.configure({ document: options.ydoc, yUndoOptions: { trackedOrigins: [VERSION_ORIGIN] } }),
       ...(options.presence ? [CollaborationCaret.configure({
@@ -106,7 +137,7 @@ export function createYjsTiptapEditor(options: CreateYjsTiptapEditorOptions): Yj
         render: otherCaret,
       })] : []),
       // data: pictures are accepted on paste only to be stored as attachments at once.
-      Image.configure({ inline: false, allowBase64: true }),
+      SafeDocumentImage.configure({ inline: false, allowBase64: true }),
       TableKit.configure({ table: { resizable: options.canEdit } }),
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
       TextStyle,
@@ -131,13 +162,15 @@ export function createYjsTiptapEditor(options: CreateYjsTiptapEditorOptions): Yj
       },
       handlePaste: (_view, event) => {
         const files = imageFiles(event.clipboardData);
-        if (files.length > 0 && htmlIsOnlyPictures(event.clipboardData?.getData('text/html'))) {
+        const pastedHtml = event.clipboardData?.getData('text/html');
+        if (files.length > 0 && htmlIsOnlyPictures(pastedHtml)) {
           event.preventDefault();
           void addFiles(files);
           return true;
         }
-        // Text with pictures: let the editor paste it, then bring the pictures in.
-        bringPicturesIn();
+        // Text with pictures: let the editor paste it, then bring only the pasted pictures in.
+        const pastedSources = htmlForeignImageSources(pastedHtml);
+        if (pastedSources.size > 0) bringPicturesIn(pastedSources);
         return false;
       },
       handleDrop: (view, event, _slice, moved) => {
@@ -153,7 +186,8 @@ export function createYjsTiptapEditor(options: CreateYjsTiptapEditorOptions): Yj
           options.onNotice('Only pictures can be dropped into a document.');
           return true;
         }
-        bringPicturesIn();
+        const droppedSources = htmlForeignImageSources(event.dataTransfer?.getData('text/html'));
+        if (droppedSources.size > 0) bringPicturesIn(droppedSources);
         return false;
       },
     },
@@ -199,11 +233,12 @@ export function createYjsTiptapEditor(options: CreateYjsTiptapEditorOptions): Yj
     for (const [index, file] of files.entries()) await options.handleImageUpload(file, index === 0 ? at : undefined);
   }
 
-  function bringPicturesIn(): void {
+  function bringPicturesIn(allowedSources: ReadonlySet<string>): void {
     // After the editor has put the pasted content in place.
     setTimeout(() => {
       void importForeignImages(editor, {
         store: options.storeImage,
+        allowedSources,
         onMissing: (count) => options.onNotice(count === 1
           ? 'One picture could not be copied.'
           : `${count} pictures could not be copied.`),
@@ -213,6 +248,10 @@ export function createYjsTiptapEditor(options: CreateYjsTiptapEditorOptions): Yj
 
   const observer = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
+      if (mutation.type === 'attributes' && mutation.target instanceof HTMLImageElement) {
+        options.resolveImageSrc(mutation.target);
+        continue;
+      }
       for (const node of mutation.addedNodes) {
         if (node instanceof HTMLImageElement) {
           options.resolveImageSrc(node);
@@ -226,7 +265,7 @@ export function createYjsTiptapEditor(options: CreateYjsTiptapEditorOptions): Yj
     }
   });
 
-  observer.observe(options.element, { childList: true, subtree: true });
+  observer.observe(options.element, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
   const existingImages = options.element.querySelectorAll('img');
   for (const img of existingImages) {
     options.resolveImageSrc(img as HTMLImageElement);

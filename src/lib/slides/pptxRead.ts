@@ -56,10 +56,12 @@ export function flag(node: Element | null | undefined, attribute: string): boole
 }
 
 export function readXml(files: Files, path: string): Element | null {
+  if (!Object.hasOwn(files, path)) return null;
   const bytes = files[path];
   if (!bytes) return null;
   // Relationship ids are read under a plain name: not every XML reader keeps attributes with a prefix.
   const text = strFromU8(bytes).replace(/\sr:(id|embed|link|pict)=/g, ' r_$1=');
+  if (/<!(?:DOCTYPE|ENTITY)\b/i.test(text)) return null;
   const doc = new DOMParser().parseFromString(text, 'application/xml');
   const root = doc.documentElement;
   return root && root.localName !== 'parsererror' && !doc.getElementsByTagName('parsererror').length ? root : null;
@@ -102,12 +104,15 @@ const PRESET: Record<string, string> = {
 const SYSTEM: Record<string, string> = { windowText: '000000', window: 'FFFFFF', btnFace: 'F0F0F0', highlight: '0078D7', highlightText: 'FFFFFF' };
 
 export function readTheme(root: Element | null): ThemeInfo {
-  const colours: Record<string, string> = {};
+  const colours: Record<string, string> = Object.create(null);
   const scheme = kid(root, 'themeElements', 'clrScheme');
   for (const entry of kids(scheme)) {
+    const sysVal = kid(entry, 'sysClr')?.getAttribute('val') ?? '';
     const value = kid(entry, 'srgbClr')?.getAttribute('val') ?? kid(entry, 'sysClr')?.getAttribute('lastClr')
-      ?? SYSTEM[kid(entry, 'sysClr')?.getAttribute('val') ?? ''];
-    if (value) colours[entry.localName] = value.toUpperCase();
+      ?? (Object.hasOwn(SYSTEM, sysVal) ? SYSTEM[sysVal] : undefined);
+    if (value && entry.localName !== '__proto__' && entry.localName !== 'constructor' && entry.localName !== 'prototype') {
+      colours[entry.localName] = value.toUpperCase();
+    }
   }
   const fonts = kid(root, 'themeElements', 'fontScheme');
   return {
@@ -172,15 +177,24 @@ export function readColour(fill: Element | null | undefined, context: ColourCont
   if (!colour) return null;
   let hex: string | undefined;
   if (colour.localName === 'srgbClr') hex = colour.getAttribute('val') ?? undefined;
-  else if (colour.localName === 'sysClr') hex = colour.getAttribute('lastClr') ?? SYSTEM[colour.getAttribute('val') ?? ''];
-  else if (colour.localName === 'prstClr') hex = PRESET[colour.getAttribute('val') ?? ''];
-  else if (colour.localName === 'scrgbClr') {
+  else if (colour.localName === 'sysClr') {
+    const val = colour.getAttribute('val') ?? '';
+    hex = colour.getAttribute('lastClr') ?? (Object.hasOwn(SYSTEM, val) ? SYSTEM[val] : undefined);
+  } else if (colour.localName === 'prstClr') {
+    const val = colour.getAttribute('val') ?? '';
+    hex = Object.hasOwn(PRESET, val) ? PRESET[val] : undefined;
+  } else if (colour.localName === 'scrgbClr') {
     const part = (name: string) => Math.round((num(colour, name) ?? 0) / 100000 * 255).toString(16).padStart(2, '0');
     hex = `${part('r')}${part('g')}${part('b')}`;
   } else if (colour.localName === 'schemeClr') {
     const name = colour.getAttribute('val') ?? '';
     if (name === 'phClr') hex = context.placeholder?.slice(1);
-    else hex = context.theme.colours[context.map[name] ?? DEFAULT_COLOUR_MAP[name] ?? name];
+    else {
+      const mapped = (Object.hasOwn(context.map, name) ? context.map[name] : undefined)
+        ?? (Object.hasOwn(DEFAULT_COLOUR_MAP, name) ? DEFAULT_COLOUR_MAP[name] : undefined)
+        ?? name;
+      hex = Object.hasOwn(context.theme.colours, mapped) ? context.theme.colours[mapped] : undefined;
+    }
   }
   if (!hex || !/^[0-9a-f]{6}/i.test(hex)) return null;
   let rgb = toRgb(hex);

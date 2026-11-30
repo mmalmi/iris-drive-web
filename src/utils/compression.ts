@@ -5,6 +5,12 @@ import { zip, unzipSync, type AsyncZippable, type Unzipped } from 'fflate';
 import type { HashTree, CID, TreeEntry } from '@hashtree/core';
 import { LinkType } from '@hashtree/core';
 import { createLimiter } from '../drive/profileDriveMutation';
+import { boundedUnzipSync, sanitizeArchivePath } from '../lib/boundedUnzip';
+
+const MAX_ARCHIVE_INPUT_BYTES = 256 * 1024 * 1024;
+const MAX_ARCHIVE_EXTRACTED_BYTES = 256 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRY_BYTES = 128 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES = 10_000;
 
 const ZIP_IO_CONCURRENCY = 6;
 /** Formats that are already compressed: store directly in ZIP instead of wasting CPU re-deflating. */
@@ -44,7 +50,12 @@ function isPrecompressed(path: string): boolean {
  * Get archive entries from a ZIP file
  */
 export function extractZip(data: Uint8Array): Unzipped {
-  return unzipSync(data);
+  return boundedUnzipSync(data, {
+    maxArchiveBytes: MAX_ARCHIVE_INPUT_BYTES,
+    maxTotalBytes: MAX_ARCHIVE_EXTRACTED_BYTES,
+    maxEntryBytes: MAX_ARCHIVE_ENTRY_BYTES,
+    maxEntries: MAX_ARCHIVE_ENTRIES,
+  });
 }
 
 interface CollectedItem {
@@ -222,12 +233,25 @@ export function extractArchive(data: Uint8Array, fileName: string): ExtractedFil
     throw new Error(`Unsupported archive format: ${ext}`);
   }
 
-  const unzipped = unzipSync(data);
+  const unzipped = boundedUnzipSync(data, {
+    maxArchiveBytes: MAX_ARCHIVE_INPUT_BYTES,
+    maxTotalBytes: MAX_ARCHIVE_EXTRACTED_BYTES,
+    maxEntryBytes: MAX_ARCHIVE_ENTRY_BYTES,
+    maxEntries: MAX_ARCHIVE_ENTRIES,
+    filter: (file) => {
+      if (file.name.startsWith('__MACOSX/') || file.name.endsWith('.DS_Store') || file.name.endsWith('/')) {
+        return false;
+      }
+      return sanitizeArchivePath(file.name) !== null;
+    },
+  });
   const files: ExtractedFile[] = [];
 
   for (const [name, content] of Object.entries(unzipped)) {
+    const safeName = sanitizeArchivePath(name);
+    if (!safeName) continue;
     // Skip Mac OS X metadata
-    if (name.startsWith('__MACOSX/') || name.endsWith('.DS_Store')) {
+    if (safeName.startsWith('__MACOSX/') || safeName.endsWith('.DS_Store')) {
       continue;
     }
 
@@ -236,7 +260,7 @@ export function extractArchive(data: Uint8Array, fileName: string): ExtractedFil
 
     if (!isDirectory) {
       files.push({
-        name: name.replace(/\/$/, ''), // Remove trailing slash if any
+        name: safeName,
         data: content,
         isDirectory: false,
       });
@@ -266,10 +290,18 @@ export interface ArchiveInfo {
  * Also detects if all files are under a common root directory
  */
 export function getArchiveFileList(data: Uint8Array): ArchiveInfo {
+  if (data.byteLength > MAX_ARCHIVE_INPUT_BYTES) {
+    throw new Error('Archive exceeds maximum allowed size');
+  }
   const files: ArchiveFileInfo[] = [];
+  let seen = 0;
 
   unzipSync(data, {
     filter: (file) => {
+      seen += 1;
+      if (seen > MAX_ARCHIVE_ENTRIES) {
+        throw new Error('Archive contains too many entries');
+      }
       // Skip Mac OS X metadata
       if (file.name.startsWith('__MACOSX/') || file.name.endsWith('.DS_Store')) {
         return false;
@@ -278,9 +310,13 @@ export function getArchiveFileList(data: Uint8Array): ArchiveInfo {
       if (file.name.endsWith('/')) {
         return false;
       }
+      const safeName = sanitizeArchivePath(file.name);
+      if (!safeName) {
+        return false;
+      }
       files.push({
-        name: file.name,
-        size: file.originalSize ?? 0,
+        name: safeName,
+        size: Number.isFinite(file.originalSize) ? Math.max(0, file.originalSize) : 0,
       });
       return false; // Don't actually decompress
     }
@@ -307,13 +343,18 @@ export function getArchiveFileList(data: Uint8Array): ArchiveInfo {
  * Returns a Map of fileName -> data
  */
 export function extractFileBatch(data: Uint8Array, fileNames: Set<string>): Map<string, Uint8Array> {
-  const result = unzipSync(data, {
-    filter: (file) => fileNames.has(file.name)
+  const result = boundedUnzipSync(data, {
+    maxArchiveBytes: MAX_ARCHIVE_INPUT_BYTES,
+    maxTotalBytes: MAX_ARCHIVE_EXTRACTED_BYTES,
+    maxEntryBytes: MAX_ARCHIVE_ENTRY_BYTES,
+    maxEntries: MAX_ARCHIVE_ENTRIES,
+    filter: (file) => fileNames.has(file.name) && sanitizeArchivePath(file.name) !== null,
   });
 
   const map = new Map<string, Uint8Array>();
   for (const [name, content] of Object.entries(result)) {
-    map.set(name, content);
+    const safeName = sanitizeArchivePath(name);
+    if (safeName) map.set(safeName, content);
   }
   return map;
 }

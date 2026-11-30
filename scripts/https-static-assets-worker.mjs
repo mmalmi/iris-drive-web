@@ -28,7 +28,10 @@ export default {
     if (shouldRedirectToHttps(request, url)) {
       url.protocol = 'https:';
       url.port = '';
-      return Response.redirect(url.toString(), 308);
+      return new Response(null, {
+        status: 308,
+        headers: { Location: url.toString(), 'Referrer-Policy': 'no-referrer' },
+      });
     }
 
     if ((request.method === 'GET' || request.method === 'HEAD') && directPathIsRoutable(url.pathname)) {

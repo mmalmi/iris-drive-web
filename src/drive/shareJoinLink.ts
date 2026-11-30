@@ -14,6 +14,8 @@ import {
   parseNostrIdentityFacetAcceptanceEvent,
   parseNostrIdentityRosterOpEvent,
 } from './protocolProfileEvents';
+import { projectNostrIdentityRoster } from './protocolProfileProjection';
+import { shareRoleRank } from './protocolShareBase';
 import { projectSharedFolderKeys, snapshotMembers } from './protocolShareSnapshot';
 import { validateShareAccessUpdate } from './protocolShareSnapshotValidation';
 import {
@@ -64,6 +66,7 @@ export function readShareAddedNotice(event: Event, deviceSecretKey: Uint8Array):
   const note = readDeviceNote(event, SHARE_ADDED_LABEL, deviceSecretKey);
   const notice = (note?.payload ?? {}) as Partial<ShareAddedNotice>;
   if (notice.v !== 1 || !UUID.test(notice.share_id ?? '') || !UUID.test(notice.owner_profile_id ?? '')
+    || notice.share_id === notice.owner_profile_id
     || (notice.role !== 'editor' && notice.role !== 'reader') || typeof notice.name !== 'string'
     || note?.dTag !== deviceNoteDTag(SHARE_ADDED_LABEL, [notice.share_id!], getPublicKey(deviceSecretKey))) {
     return null;
@@ -105,6 +108,7 @@ export function parseShareJoinLink(input: string): ShareJoinLink {
     Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)),
   )) as ShareJoinLink;
   if (link.v !== 1 || !UUID.test(link.share_id) || !UUID.test(link.owner_profile_id)
+    || link.share_id === link.owner_profile_id
     || !HEX32.test(link.admin) || !HEX32.test(link.key) || typeof link.name !== 'string'
     || (link.role !== 'editor' && link.role !== 'reader')
     || (link.doc !== undefined && (typeof link.doc !== 'string' || link.doc.includes('/')))) {
@@ -149,7 +153,7 @@ export function shareJoinRequestFilter(linkPubkeys: string[]) {
 export function shareRecipientsFromJoinRequest(
   link: ShareJoinLink,
   event: Event,
-): { recipients: ShareRecipient[]; profileId: NostrIdentityId; requester: string } {
+): { recipients: ShareRecipient[]; profileId: NostrIdentityId; requester: string; knownPubkeys: ReadonlySet<string> } {
   if (event.kind !== KIND_DRIVE_ROOT || event.pubkey !== shareJoinLinkPubkey(link) || !verifyEvent(event)
     || !event.tags.some(([name, value]) => name === 'l' && value === SHARE_JOIN_LABEL)) {
     throw new Error('Request was not made with this link');
@@ -169,18 +173,45 @@ export function shareRecipientsFromJoinRequest(
       .map((acceptance) => parseNostrIdentityFacetAcceptanceEvent(JSON.parse(acceptance.event_json))),
   };
   const resolved = resolveShareRecipientFromEvidence(evidence);
+  if (resolved.profile_id === link.owner_profile_id) {
+    throw new Error('Request cannot claim the folder owner profile');
+  }
   if (!resolved.app_pubkeys.includes(requester)) throw new Error('Requesting device is not part of the profile');
+  const projection = projectNostrIdentityRoster(resolved.profile_id, evidence.roster_ops ?? []);
+  const knownPubkeys = new Set([
+    ...Object.keys(projection.active_facets),
+    ...Object.keys(projection.tombstones),
+  ]);
   return {
     recipients: shareRecipientsForResolvedRecipient(resolved, link.role),
     profileId: resolved.profile_id,
     requester,
+    knownPubkeys,
   };
 }
 
 /** Whether a request still needs an admin to act on it. */
-export function joinRequestNeedsApproval(folder: SharedFolder, profileId: NostrIdentityId, requester: string): boolean {
+export function joinRequestNeedsApproval(
+  folder: SharedFolder,
+  profileId: NostrIdentityId,
+  requester: string,
+  options: { linkRole?: Exclude<ShareRole, 'admin'>; knownPubkeys?: ReadonlySet<string> } = {},
+): boolean {
   if (!folder.access) return false;
-  if (snapshotMembers(folder.access)[profileId]?.status === 'revoked') return false;
+  if (profileId === folder.owner_profile_id) return false;
+  const existing = snapshotMembers(folder.access)[profileId];
+  if (existing?.status === 'revoked') return false;
+  if (existing && options.linkRole && shareRoleRank(existing.role) > shareRoleRank(options.linkRole)) {
+    return false;
+  }
+  if (existing && options.knownPubkeys) {
+    const existingDevices = Object.values(folder.access.devices ?? {})
+      .filter((device) => device.profile_id === profileId)
+      .map((device) => device.pubkey);
+    if (existingDevices.length > 0 && !existingDevices.some((pubkey) => options.knownPubkeys!.has(pubkey))) {
+      return false;
+    }
+  }
   return !projectSharedFolderKeys(folder).active_facets[requester];
 }
 
@@ -194,7 +225,7 @@ export function folderFromAccessEventForJoin(
   event: Event,
   appKeyPubkey: string,
 ): SharedFolder | null {
-  if (event.pubkey !== link.admin) return null;
+  if (event.pubkey !== link.admin || link.share_id === link.owner_profile_id) return null;
   let access: ShareAccessSnapshot;
   try {
     access = JSON.parse(event.content) as ShareAccessSnapshot;
@@ -217,7 +248,7 @@ export function folderFromAccessEventForJoin(
     return null;
   }
   const device = folder.access.devices?.[appKeyPubkey];
-  if (!device?.profile_id || !projectSharedFolderKeys(folder).active_facets[appKeyPubkey]) return null;
+  if (!device?.profile_id || device.profile_id === link.share_id || !projectSharedFolderKeys(folder).active_facets[appKeyPubkey]) return null;
   const member = snapshotMembers(folder.access)[device.profile_id];
   if (!member || member.status !== 'active') return null;
   return { ...folder, local_role: member.role };

@@ -1,10 +1,11 @@
 <script lang="ts">
   /**
    * ProxyImg - Image component with imgproxy support
-   * Proxies external images through imgproxy for performance and privacy
-   * Falls back to original URL on error
+   * Proxies external images through imgproxy for performance and privacy.
+   * Never leaks the user's IP by falling back to a direct unproxied fetch when
+   * proxying is enabled.
    */
-  import { generateProxyUrl, DEFAULT_IMGPROXY_CONFIG, type ImgProxyOptions } from '../utils/imgproxy';
+  import { generateProxyUrlAsync, DEFAULT_IMGPROXY_CONFIG, type ImgProxyOptions } from '../utils/imgproxy';
   import { settingsStore } from '../stores/settings';
 
   interface Props {
@@ -37,7 +38,7 @@
     onerror,
   }: Props = $props();
 
-  let hasError = $state(false);
+  let currentSrc = $state('');
 
   // Get imgproxy config from settings
   let imgproxySettings = $derived($settingsStore.imgproxy);
@@ -54,32 +55,66 @@
     return DEFAULT_IMGPROXY_CONFIG;
   });
 
-  // Reset error state when src changes
-  $effect(() => {
-    src; // Track src changes
-    hasError = false;
-  });
+  function isSafeDirectSrc(value: string): boolean {
+    if (value.startsWith('/htree/')) return true;
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }
 
-  // Generate the current src URL
-  let currentSrc = $derived.by(() => {
-    if (!src || !proxyEnabled || hasError) {
-      return src;
+  function isRemoteHttpUrl(value: string): boolean {
+    try {
+      const parsed = new URL(value);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+      return typeof window === 'undefined' || parsed.origin !== window.location.origin;
+    } catch {
+      return false;
+    }
+  }
+
+  $effect(() => {
+    const raw = typeof src === 'string' ? src.trim() : '';
+    const shouldProxy = proxyEnabled;
+    const config = imgproxyConfig;
+    const options: ImgProxyOptions = { width, height, square };
+
+    if (!raw || !isSafeDirectSrc(raw)) {
+      currentSrc = '';
+      if (raw) onerror?.();
+      return;
     }
 
-    const options: ImgProxyOptions = {
-      width,
-      height,
-      square,
-    };
+    if (!shouldProxy || !isRemoteHttpUrl(raw)) {
+      currentSrc = raw;
+      return;
+    }
 
-    return generateProxyUrl(src, options, imgproxyConfig);
+    currentSrc = '';
+    let cancelled = false;
+    void generateProxyUrlAsync(raw, options, config).then((proxied) => {
+      if (cancelled) return;
+      if (!proxied || proxied === raw) {
+        currentSrc = '';
+        onerror?.();
+        return;
+      }
+      currentSrc = proxied;
+    }).catch(() => {
+      if (!cancelled) {
+        currentSrc = '';
+        onerror?.();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
   });
 
   function handleError() {
-    if (!hasError && currentSrc !== src) {
-      // Fallback to original URL on proxy error
-      hasError = true;
-    }
     onerror?.();
   }
 
@@ -88,13 +123,16 @@
   }
 </script>
 
-<img
-  src={currentSrc}
-  {alt}
-  width={width}
-  height={height}
-  class={className}
-  style={style}
-  onload={handleLoad}
-  onerror={handleError}
-/>
+{#if currentSrc}
+  <img
+    src={currentSrc}
+    {alt}
+    width={width}
+    height={height}
+    class={className}
+    style={style}
+    referrerpolicy="no-referrer"
+    onload={handleLoad}
+    onerror={handleError}
+  />
+{/if}

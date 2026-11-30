@@ -188,8 +188,10 @@ export class LiveChannel {
   #updateTimer: ReturnType<typeof setTimeout> | undefined;
   #awarenessTimer: ReturnType<typeof setTimeout> | undefined;
   #askTimer: ReturnType<typeof setTimeout> | undefined;
+  #answerTimer: ReturnType<typeof setTimeout> | undefined;
   #lastAwarenessAt = 0;
   #lastAskAt = 0;
+  #lastAnswerAt = 0;
   readonly #heartbeat: ReturnType<typeof setInterval>;
   readonly #sweep: ReturnType<typeof setInterval>;
   #closed = false;
@@ -264,6 +266,8 @@ export class LiveChannel {
     clearTimeout(this.#updateTimer);
     clearTimeout(this.#awarenessTimer);
     clearTimeout(this.#askTimer);
+    clearTimeout(this.#answerTimer);
+    this.#answerTimer = undefined;
     this.#ydoc.off('update', this.#onUpdate);
     this.#presence.awareness.off('update', this.#onAwareness);
     this.#forget(() => true);
@@ -364,7 +368,7 @@ export class LiveChannel {
 
   readonly #receive = (event: Event): void => {
     if (this.#closed || event?.kind !== LIVE_KIND || event.pubkey === this.#session || !Array.isArray(event.tags)) return;
-    const topic = event.tags.find(tag => tag[0] === 'd')?.[1];
+    const topic = event.tags.find(tag => Array.isArray(tag) && tag[0] === 'd')?.[1];
     const key = this.#keys.find(item => item.topic === topic);
     if (!key || typeof event.content !== 'string') return;
     let message: Event;
@@ -384,6 +388,13 @@ export class LiveChannel {
     const known = this.#peers.get(clientId);
     // A copy's client stays with the device that first spoke for it.
     if (known && known.deviceKey !== deviceKey && this.#now() - known.seen < PEER_TIMEOUT_MS) return;
+    if (!known) {
+      let deviceClients = 0;
+      for (const peer of this.#peers.values()) {
+        if (peer.deviceKey === deviceKey) deviceClients += 1;
+      }
+      if (deviceClients >= 12) return;
+    }
     this.#peers.set(clientId, { deviceKey, seen: this.#now() });
     // Someone new: they hear from this copy at once, not at its next heartbeat.
     if (!known) this.#sendAwarenessSoon();
@@ -419,6 +430,11 @@ export class LiveChannel {
     }
     if (!valid) return null;
     this.#taken.set(message.id, message.created_at);
+    while (this.#taken.size > 4096) {
+      const oldest = this.#taken.keys().next().value as string | undefined;
+      if (!oldest) break;
+      this.#taken.delete(oldest);
+    }
     return { deviceKey: message.pubkey, clientId, identity };
   }
 
@@ -466,6 +482,8 @@ export class LiveChannel {
   /** Sends someone what they asked for, when this copy has any of it. */
   #answer(encoded: string): void {
     if (!this.#options.canEdit()) return;
+    const now = this.#now();
+    if (this.#answerTimer || now - this.#lastAnswerAt < 500) return;
     let theirs: Map<number, number>;
     let vector: Uint8Array;
     try {
@@ -477,8 +495,11 @@ export class LiveChannel {
     const mine = Y.decodeStateVector(Y.encodeStateVector(this.#ydoc));
     if (![...mine].some(([client, clock]) => clock > (theirs.get(client) ?? 0))) return;
     // Several may answer; a moment apart, the same answer twice changes nothing.
-    setTimeout(() => {
-      if (!this.#closed) this.#send({ u: base64.encode(Y.encodeStateAsUpdate(this.#ydoc, vector)) });
+    this.#answerTimer = setTimeout(() => {
+      this.#answerTimer = undefined;
+      if (this.#closed) return;
+      this.#lastAnswerAt = this.#now();
+      this.#send({ u: base64.encode(Y.encodeStateAsUpdate(this.#ydoc, vector)) });
     }, Math.floor(Math.random() * 150));
   }
 

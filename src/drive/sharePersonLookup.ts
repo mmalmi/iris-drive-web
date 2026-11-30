@@ -1,6 +1,7 @@
 import { verifyEvent, type Event, type Filter } from 'nostr-tools';
 import { nostr } from '../nostr';
 import { getCurrentNostrIdentitySession, getSecretKey } from '../nostr/auth';
+import { partitionRosterOpsByBootstrap } from '../nostr/driveRosterRefresh';
 import { publishEvent } from '../lib/nostrPublish';
 import {
   KIND_NOSTR_IDENTITY_FACET_ACCEPTANCE,
@@ -127,16 +128,43 @@ export async function findShareRecipient(pubkey: string, timeoutMs = LOOKUP_MS):
     }
     const unique = <T extends { op_id?: string; event_json: string }>(items: T[]) =>
       [...new Map(items.map((item) => [item.event_json, item])).values()];
-    try {
-      return resolveShareRecipientFromProfileEvidence(
-        profileId,
-        pubkey,
-        unique(rosterOps).filter((op) => op.content.profile_id === profileId)
-          .sort((a, b) => a.content.created_at - b.content.created_at || a.op_id.localeCompare(b.op_id)),
-        unique(acceptances),
-      );
-    } catch {
-      // This profile cannot be used; try the next one.
+    const allProfileOps = unique(rosterOps)
+      .filter((op) => op.content.profile_id === profileId)
+      .sort((a, b) => a.content.created_at - b.content.created_at || a.op_id.localeCompare(b.op_id));
+    const allAcceptances = unique(acceptances);
+    const ownAnchorOpIds = new Set<string>();
+    for (const event of own) {
+      try {
+        const op = parseNostrIdentityRosterOpEvent(event);
+        if (op.content.profile_id === profileId) ownAnchorOpIds.add(op.op_id);
+        continue;
+      } catch {
+        // Not a roster op.
+      }
+      try {
+        const acceptance = parseNostrIdentityFacetAcceptanceEvent(event);
+        if (acceptance.content.profile_id === profileId && acceptance.content.roster_op_id) {
+          ownAnchorOpIds.add(acceptance.content.roster_op_id);
+        }
+      } catch {
+        // Ignore.
+      }
+    }
+    const components = partitionRosterOpsByBootstrap(profileId, allProfileOps);
+    const orderedComponents = ownAnchorOpIds.size > 0
+      ? components.filter((component) => component.some((op) => ownAnchorOpIds.has(op.op_id)))
+      : components;
+    for (const component of orderedComponents) {
+      try {
+        return resolveShareRecipientFromProfileEvidence(
+          profileId,
+          pubkey,
+          component,
+          allAcceptances,
+        );
+      } catch {
+        // Try the next bootstrap component.
+      }
     }
   }
   return null;

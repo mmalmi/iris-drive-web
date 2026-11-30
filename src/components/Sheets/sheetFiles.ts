@@ -51,6 +51,10 @@ export function isBlank(ctl: SheetController): boolean {
  */
 export async function fillFromFile(ctl: SheetController, fileName: string, data: Uint8Array): Promise<boolean> {
   if (!ctl.canEdit) return false;
+  if (data.byteLength > MAX_IMPORT_BYTES) {
+    ctl.say('That file is too large to open as a sheet.');
+    return false;
+  }
   const emptyId = isBlank(ctl) ? ctl.book.sheets[0]?.id ?? null : null;
   const before = ctl.book.sheets.length;
   if (/\.xlsx$/i.test(fileName)) {

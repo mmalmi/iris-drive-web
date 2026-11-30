@@ -2,15 +2,22 @@
 import { formatValue, parseInput } from '../../format';
 import { isError, toText, type Scalar } from '../../values';
 import { defineFunction as define } from '../evaluate';
-import { err, flatten, hasWildcard, int, num, plain, text } from '../helpers';
+import { err, flatten, hasWildcard, int, num, plain, text, wildcardSearch } from '../helpers';
 
 const MANY = Infinity;
+const MAX_TEXT_LENGTH = 100_000;
+
+function checkLength(length: number): void {
+  if (length > MAX_TEXT_LENGTH) throw err('#VALUE!', 'The result would be too long');
+}
 
 function joined(values: Scalar[]): string {
   let out = '';
   for (const value of values) {
     if (isError(value)) throw value;
-    out += toText(value);
+    const part = toText(value);
+    checkLength(out.length + part.length);
+    out += part;
   }
   return out;
 }
@@ -18,21 +25,6 @@ function joined(values: Scalar[]): string {
 function count(value: number, what: string): number {
   if (value < 0) throw err('#VALUE!', `${what} cannot be negative`);
   return value;
-}
-
-/** A wildcard pattern for SEARCH, which looks anywhere in the text. */
-function searchPattern(pattern: string): RegExp {
-  let source = '';
-  for (let i = 0; i < pattern.length; i += 1) {
-    const char = pattern[i];
-    if (char === '~' && i + 1 < pattern.length) {
-      i += 1;
-      source += pattern[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    } else if (char === '*') source += '.*?';
-    else if (char === '?') source += '.';
-    else source += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  }
-  return new RegExp(source, 'is');
 }
 
 define(['CONCATENATE', 'CONCAT'], { min: 1, max: MANY, fn: args => joined(flatten(args)) });
@@ -43,17 +35,32 @@ define(['TEXTJOIN'], {
     const between = text(separator, ctx);
     const skip = plain(skipEmpty, ctx);
     const parts = flatten(values).filter(value => !(skip && (value === null || value === '')));
-    for (const part of parts) if (isError(part)) throw part;
-    return parts.map(toText).join(between);
+    let out = '';
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (isError(part)) throw part;
+      const chunk = toText(part);
+      checkLength(out.length + (i > 0 ? between.length : 0) + chunk.length);
+      out += (i > 0 ? between : '') + chunk;
+    }
+    return out;
   },
 });
 define('JOIN', {
   min: 2,
   max: MANY,
   fn: ([separator, ...values], ctx) => {
+    const between = text(separator, ctx);
     const parts = flatten(values);
-    for (const part of parts) if (isError(part)) throw part;
-    return parts.map(toText).join(text(separator, ctx));
+    let out = '';
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (isError(part)) throw part;
+      const chunk = toText(part);
+      checkLength(out.length + (i > 0 ? between.length : 0) + chunk.length);
+      out += (i > 0 ? between : '') + chunk;
+    }
+    return out;
   },
 });
 define('LEN', { min: 1, max: 1, fn: ([value], ctx) => text(value, ctx).length });
@@ -103,7 +110,12 @@ define('SUBSTITUTE', {
     const find = text(search, ctx);
     const put = text(replacement, ctx);
     if (find === '') return source;
-    if (occurrence === undefined) return source.split(find).join(put);
+    if (occurrence === undefined) {
+      const parts = source.split(find);
+      const resultLen = source.length + (parts.length - 1) * (put.length - find.length);
+      checkLength(resultLen);
+      return parts.join(put);
+    }
     const wanted = int(occurrence, ctx);
     if (wanted < 1) throw err('#VALUE!', 'The occurrence must be 1 or more');
     let at = -1;
@@ -111,6 +123,7 @@ define('SUBSTITUTE', {
       at = source.indexOf(find, at + 1);
       if (at < 0) return source;
     }
+    checkLength(source.length - find.length + put.length);
     return source.slice(0, at) + put + source.slice(at + find.length);
   },
 });
@@ -143,7 +156,7 @@ define('SEARCH', {
     if (from < 1) throw err('#VALUE!', 'The start must be 1 or more');
     const needle = text(search, ctx);
     const haystack = text(value, ctx).slice(from - 1);
-    const at = hasWildcard(needle) ? haystack.search(searchPattern(needle)) : haystack.toLowerCase().indexOf(needle.toLowerCase());
+    const at = hasWildcard(needle) ? wildcardSearch(needle, haystack) : haystack.toLowerCase().indexOf(needle.toLowerCase());
     if (at < 0) throw err('#VALUE!', `"${needle}" was not found`);
     return at + from;
   },
@@ -192,7 +205,7 @@ define('FIXED', {
   min: 1,
   max: 3,
   fn: ([value, decimals, noCommas], ctx) => {
-    const places = decimals === undefined ? 2 : Math.max(0, int(decimals, ctx));
+    const places = decimals === undefined ? 2 : Math.min(100, Math.max(0, int(decimals, ctx)));
     const grouped = noCommas === undefined || !plain(noCommas, ctx);
     return formatValue(num(value, ctx), `${grouped ? '#,##0' : '0'}${places ? `.${'0'.repeat(places)}` : ''}`, ctx.host.locale?.());
   },

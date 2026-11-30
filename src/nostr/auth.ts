@@ -76,7 +76,10 @@ import {
   saveStoredDeviceLabels,
 } from '../drive/deviceLabels';
 import { createRecoveryPhraseRosterOps, normalizeRecoveryPhrase } from '../drive/recoveryPhrase';
-import { holdRecoveryKey, RECOVERY_PHRASE_PURPOSE } from '../drive/recoveryRootKeys';
+import { clearHeldRecoveryKeys, holdRecoveryKey, RECOVERY_PHRASE_PURPOSE } from '../drive/recoveryRootKeys';
+import { removeAcceptedSharesForProfile } from '../drive/shareLibrary';
+import { removeLinkSharesForProfile } from '../drive/linkShares';
+import { clearRecentsForScopes } from '../stores/recents';
 import {
   IRIS_IDENTITY_SESSION_STORAGE_KEY,
   loadStoredNostrIdentitySessions,
@@ -87,6 +90,7 @@ import {
   DriveRosterLiveCandidateBuffer,
   driveApprovalRosterIsReadyForAppKey,
   fetchAuthoritativeDriveRoster,
+  partitionRosterOpsByBootstrap,
   projectDriveRosterFromApprovalReceipt,
   rosterAuthorFilter,
   type DriveRosterAuthorSnapshot,
@@ -1038,8 +1042,21 @@ export async function removeDriveProfileAppKeyWithAdmin(
     },
   });
 
-  const updated = appendCurrentNostrIdentitySessionRosterOps(session.profileId, [...rosterOps, signed], target);
-  publishIdentityInBackground(() => publishDriveIdentityRosterOps([...rosterOps, signed]));
+  let dckRotationOp: SignedNostrIdentityRosterOp | null = null;
+  try {
+    dckRotationOp = await createNostrIdentityDckRotateAfterRemovalOp({
+      profileId: session.profileId,
+      signer: createNostrIdentitySignerFromNsec(nip19.nsecEncode(secretKey)),
+      rosterOps,
+      parentRosterOp: signed,
+      clientNonce: randomClientNonce(),
+    });
+  } catch (error) {
+    console.warn('[auth] Could not rotate Drive key epoch after removing device:', error);
+  }
+  const nextRosterOps = dckRotationOp ? [...rosterOps, signed, dckRotationOp] : [...rosterOps, signed];
+  const updated = appendCurrentNostrIdentitySessionRosterOps(session.profileId, nextRosterOps, target);
+  publishIdentityInBackground(() => publishDriveIdentityRosterOps(nextRosterOps));
   return updated;
 }
 
@@ -1094,10 +1111,15 @@ export async function recoverDriveProfileWithAppKey(
   const signer = await createRecoverySigner(options.recovery);
   try {
   const explicitProfileId = options.profileId ? normalizeProfileId(options.profileId) : null;
+  const recoverySignerPubkey = normalizeHexPubkey(await signer.getPublicKey());
   const { profileId, rosterOps } = explicitProfileId
     ? {
         profileId: explicitProfileId,
-        rosterOps: await fetchNostrIdentityRosterOps(explicitProfileId, options.rosterFetchTimeoutMs),
+        rosterOps: selectRecoverableRosterOps(
+          explicitProfileId,
+          recoverySignerPubkey,
+          await fetchNostrIdentityRosterOps(explicitProfileId, options.rosterFetchTimeoutMs),
+        ),
       }
     : await discoverRecoverableNostrIdentityRoster(signer, options.rosterFetchTimeoutMs);
   if (rosterOps.length === 0) {
@@ -1181,7 +1203,12 @@ export async function removeDriveProfileAppKeyWithRecovery(
   const profileId = normalizeProfileId(options.profileId);
   const signer = await createRecoverySigner(options.recovery);
   try {
-  const rosterOps = await fetchNostrIdentityRosterOps(profileId, options.rosterFetchTimeoutMs);
+  const recoverySignerPubkey = normalizeHexPubkey(await signer.getPublicKey());
+  const rosterOps = selectRecoverableRosterOps(
+    profileId,
+    recoverySignerPubkey,
+    await fetchNostrIdentityRosterOps(profileId, options.rosterFetchTimeoutMs),
+  );
   if (rosterOps.length === 0) {
     throw new Error('No Drive user found for that profile');
   }
@@ -1331,10 +1358,27 @@ export function logout() {
   if (activeProfileId) {
     profileDriveProjection.clear(activeProfileId, DRIVE_ROOT_NAME);
     removeStoredDeviceLabels(activeProfileId);
+    removeAcceptedSharesForProfile(activeProfileId);
+    removeLinkSharesForProfile(activeProfileId);
+    try {
+      const sentRaw = localStorage.getItem('iris-drive.device-storage.sent');
+      if (sentRaw) {
+        const sent = JSON.parse(sentRaw) as Record<string, unknown>;
+        if (sent && typeof sent === 'object' && activeProfileId in sent) {
+          delete sent[activeProfileId];
+          localStorage.setItem('iris-drive.device-storage.sent', JSON.stringify(sent));
+        }
+      }
+    } catch {
+      // Ignore storage cleanup errors.
+    }
   }
+  clearRecentsForScopes(privateRootScopes);
+  clearHeldRecoveryKeys();
 
   if (activeAccountPubkey) {
     accountsStore.forgetAccount(activeAccountPubkey);
+    removeStoredNostrIdentitySession(activeAccountPubkey);
   } else {
     saveActiveAccountToStorage(null);
     accountsStore.setActiveAccount(null);
@@ -2022,6 +2066,28 @@ async function fetchUnanchoredNostrIdentityRosterOps(
     .sort((left, right) => left.content.created_at - right.content.created_at || left.op_id.localeCompare(right.op_id));
 }
 
+function selectRecoverableRosterOps(
+  profileId: NostrIdentityId,
+  signerPubkey: string | null,
+  rosterOps: SignedNostrIdentityRosterOp[],
+): SignedNostrIdentityRosterOp[] {
+  if (!signerPubkey || rosterOps.length === 0) return rosterOps;
+  const matching: SignedNostrIdentityRosterOp[][] = [];
+  for (const component of partitionRosterOpsByBootstrap(profileId, rosterOps)) {
+    try {
+      const projection = projectNostrIdentityRoster(profileId, component);
+      const capabilities = projection.active_facets[signerPubkey]?.capabilities;
+      if (capabilities?.can_admin_profile || capabilities?.can_recover_app_keys) {
+        matching.push(component);
+      }
+    } catch {
+      // Skip malformed component.
+    }
+  }
+  if (matching.length === 0) return rosterOps;
+  return matching.sort((left, right) => latestRosterTimestamp(right) - latestRosterTimestamp(left))[0]!;
+}
+
 async function discoverRecoverableNostrIdentityRoster(
   signer: NostrIdentityEventSigner,
   timeoutMs = 5000,
@@ -2033,11 +2099,13 @@ async function discoverRecoverableNostrIdentityRoster(
   const recoverable: Array<{ profileId: NostrIdentityId; rosterOps: SignedNostrIdentityRosterOp[] }> = [];
 
   for (const profileId of candidateProfileIds) {
-    const rosterOps = await fetchNostrIdentityRosterOps(profileId, timeoutMs);
-    const projection = projectNostrIdentityRoster(profileId, rosterOps);
-    const capabilities = projection.active_facets[signerPubkey]?.capabilities;
-    if (capabilities?.can_admin_profile || capabilities?.can_recover_app_keys) {
-      recoverable.push({ profileId, rosterOps });
+    const fetchedOps = await fetchNostrIdentityRosterOps(profileId, timeoutMs);
+    for (const component of partitionRosterOpsByBootstrap(profileId, fetchedOps)) {
+      const projection = projectNostrIdentityRoster(profileId, component);
+      const capabilities = projection.active_facets[signerPubkey]?.capabilities;
+      if (capabilities?.can_admin_profile || capabilities?.can_recover_app_keys) {
+        recoverable.push({ profileId, rosterOps: component });
+      }
     }
   }
 

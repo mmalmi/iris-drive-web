@@ -78,7 +78,9 @@ async function identityProjectionForAccount(
   }
   if (!profileId) return null;
   const rosterOps = await fetchIdentityRosterOps(profileId);
-  return rosterOps.length > 0 ? projectNostrIdentityRoster(profileId, rosterOps) : null;
+  if (rosterOps.length === 0) return null;
+  const projection = projectNostrIdentityRoster(profileId, rosterOps);
+  return projection.active_facets[appKeyPubkey] ? projection : null;
 }
 
 async function fetchIdentityRosterOps(

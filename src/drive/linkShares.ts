@@ -248,6 +248,10 @@ linkShares.subscribe((records) => {
   }
 });
 
+export function removeLinkSharesForProfile(profileId: string): void {
+  linkShares.update((records) => records.filter((record) => record.profile !== profileId));
+}
+
 /** Tells one device of the account about a link; a later note about the same tree replaces it. */
 export const LINK_SHARE_LABEL = 'iris-drive/link-share';
 /** Tells one device of a person a folder is shared with whether an item of it opens by link. */
@@ -301,5 +305,7 @@ export function readShareLinkNote(
   if (!isLinkShare(record) || !record.share || record.npub !== nip19.npubEncode(event.pubkey)) return null;
   const share = shares.find((item) => item.share_id === record.share && item.local_profile_id === profile);
   if (!share || !sharedFolderAppKeyCanAdmin(share.folder, projectSharedFolderKeys(share.folder), event.pubkey)) return null;
+  const signerProfile = share.folder.access?.devices?.[event.pubkey]?.profile_id;
+  if (!signerProfile || record.profile !== signerProfile || record.profile === profile) return null;
   return { ...record, key: '' };
 }

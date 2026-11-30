@@ -22,11 +22,23 @@
   let signed = $derived(responses.some((response) => response.from));
 
   function download(): void {
-    const csv = responsesCsv(form.questions, responses, signed, (response) => response.name || (response.from ? nip19.npubEncode(response.from) : ''));
+    const csv = responsesCsv(form.questions, responses, signed, (response) => {
+      if (!response.from) return '';
+      const npub = nip19.npubEncode(response.from);
+      return response.name ? `${response.name} (${npub})` : npub;
+    });
     saveFile(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `${title} (responses).csv`);
   }
 
   const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  function formatTime(at: number): string {
+    if (!Number.isFinite(at) || at < 0 || at > 253_402_300_799) return '';
+    try {
+      return when.format(new Date(at * 1000));
+    } catch {
+      return '';
+    }
+  }
 </script>
 
 <div class="flex-1 overflow-auto bg-violet-500/5" data-testid="form-results">
@@ -122,7 +134,7 @@
             <tbody>
               {#each responses as response (response.id)}
                 <tr class="border-t border-t-solid border-surface-2" data-testid="form-response-row">
-                  <td class="cell whitespace-nowrap text-text-2">{when.format(new Date(response.at * 1000))}</td>
+                  <td class="cell whitespace-nowrap text-text-2">{formatTime(response.at)}</td>
                   {#if signed}
                     <td class="cell whitespace-nowrap max-w-48">{#if response.from}<CommentAuthorName author={{ pubkey: response.from, profile: response.profile, name: response.name }} />{/if}</td>
                   {/if}

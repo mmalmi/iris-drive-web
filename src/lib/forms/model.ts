@@ -95,7 +95,7 @@ function readInbox(value: unknown): Inbox | null {
 function readQuestion(map: Y.Map<unknown>): Question | null {
   const id = map.get('id');
   const type = map.get('type');
-  if (typeof id !== 'string' || !id || !isQuestionType(type)) return null;
+  if (typeof id !== 'string' || !/^[0-9a-f]{1,32}$/i.test(id) || !isQuestionType(type)) return null;
   const options = map.get('options');
   return {
     id,

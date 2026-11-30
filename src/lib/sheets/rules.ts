@@ -11,7 +11,7 @@
 import { rectContains, type Rect } from './address';
 import type { Engine } from './engine';
 import { NUMBER_FORMATS, formatValue, parseInput, type NumberLocale } from './format';
-import { LOCAL_ORIGIN, newId, type CellStyle, type Sheet } from './model';
+import { LOCAL_ORIGIN, isSafeHexColor, newId, sanitizeCellStyle, type CellStyle, type Sheet } from './model';
 import { isError, type Scalar } from './values';
 
 export interface RangeIds {
@@ -77,7 +77,33 @@ export interface PlacedRule {
 
 function isRule(value: unknown): value is Rule {
   const rule = value as Rule | null;
-  return !!rule && (rule.type === 'format' || rule.type === 'scale' || rule.type === 'valid') && !!rule.range && typeof rule.range.r1 === 'string';
+  if (!rule || typeof rule !== 'object' || !rule.range || typeof rule.range.r1 !== 'string' || typeof rule.range.c1 !== 'string' || typeof rule.range.r2 !== 'string' || typeof rule.range.c2 !== 'string') {
+    return false;
+  }
+  if (rule.type === 'format') return Boolean(rule.when && typeof rule.when.kind === 'string' && rule.style && typeof rule.style === 'object');
+  if (rule.type === 'scale') {
+    return Array.isArray(rule.colors)
+      && rule.colors.length === 3
+      && isSafeHexColor(rule.colors[0])
+      && (rule.colors[1] === null || isSafeHexColor(rule.colors[1]))
+      && isSafeHexColor(rule.colors[2]);
+  }
+  if (rule.type === 'valid') return Boolean(rule.check && typeof rule.check.kind === 'string');
+  return false;
+}
+
+function sanitizeRule(rule: Rule): Rule {
+  if (rule.type === 'format') {
+    const clean = sanitizeCellStyle(rule.style);
+    const style: RuleStyle = {};
+    if (clean.bg) style.bg = clean.bg;
+    if (clean.c) style.c = clean.c;
+    if (clean.b) style.b = clean.b;
+    if (clean.i) style.i = clean.i;
+    if (clean.s) style.s = clean.s;
+    return { ...rule, style };
+  }
+  return rule;
 }
 
 function rangeRect(sheet: Sheet, range: RangeIds): Rect | null {
@@ -96,7 +122,7 @@ export function listRules(sheet: Sheet): PlacedRule[] {
   for (const [id, value] of sheet.rules.entries()) {
     if (!isRule(value)) continue;
     const rect = rangeRect(sheet, value.range);
-    if (rect) out.push({ id, rule: value, rect });
+    if (rect) out.push({ id, rule: sanitizeRule(value), rect });
   }
   return out.sort((a, b) => a.rule.order - b.rule.order || (a.id < b.id ? -1 : 1));
 }

@@ -26,7 +26,7 @@ export const FONT_SIZES = [12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 56, 64, 72, 9
 export function cssColour(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   if (HEX.test(value)) return value;
-  return THEME_NAMES[value] ?? null;
+  return Object.hasOwn(THEME_NAMES, value) ? THEME_NAMES[value] : null;
 }
 
 export function validFontSize(value: unknown): number | null {
@@ -121,7 +121,7 @@ function renderChildren(node: Y.XmlFragment | Y.XmlElement, parent: HTMLElement,
         any = true;
         continue;
       }
-      const element = doc.createElement(BLOCKS[child.nodeName] ?? 'div');
+      const element = doc.createElement(Object.hasOwn(BLOCKS, child.nodeName) ? BLOCKS[child.nodeName] : 'div');
       if (child.nodeName === 'orderedList') {
         const start = Number(child.getAttribute('start'));
         if (Number.isInteger(start) && start > 1) element.setAttribute('start', String(start));

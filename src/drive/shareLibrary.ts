@@ -101,6 +101,9 @@ export function acceptedShareRecordFromBundle(
 ): AcceptedShareRecord {
   const folder = { ...bundle.shared_folder, app_key_roots: {} };
   const resolvedLocalProfileId = localProfileId ?? bundle.recipient_profile_id;
+  if (folder.share_id === resolvedLocalProfileId) {
+    throw new Error('Share ID cannot match local profile ID');
+  }
   if (!shareInviteBundleIncludesProfile(bundle, resolvedLocalProfileId)) {
     throw new Error(`share invite is not for NostrIdentity ${resolvedLocalProfileId}`);
   }
@@ -117,24 +120,37 @@ export function acceptedShareRecordFromBundle(
 export function upsertAcceptedShare(
   records: AcceptedShareRecord[],
   incoming: AcceptedShareRecord,
+  options: { replaceForeignOwner?: boolean } = {},
 ): AcceptedShareRecord[] {
+  if (incoming.share_id === incoming.local_profile_id) {
+    throw new Error('Share ID cannot match local profile ID');
+  }
   const matches = (record: AcceptedShareRecord) => record.share_id === incoming.share_id
     && record.local_profile_id === incoming.local_profile_id;
   const existing = records.find(matches);
-  if (existing && existing.folder.owner_profile_id !== incoming.folder.owner_profile_id) {
+  const ownerChanged = Boolean(existing && existing.folder.owner_profile_id !== incoming.folder.owner_profile_id);
+  if (ownerChanged && (!options.replaceForeignOwner || isOwnShare(existing!))) {
     throw new Error('Share owner changed');
   }
+  const keepExistingFolder = !ownerChanged
+    && existing?.folder.access
+    && (existing.folder.access.updated_at >= (incoming.folder.access?.updated_at ?? 0));
   const next = {
     ...incoming,
-    folder: existing?.folder.access && (existing.folder.access.updated_at >= (incoming.folder.access?.updated_at ?? 0))
-      ? existing.folder : incoming.folder,
-    shortcuts: existing?.shortcuts ?? incoming.shortcuts,
-    ...((incoming.join_links ?? existing?.join_links) ? { join_links: incoming.join_links ?? existing?.join_links } : {}),
+    folder: keepExistingFolder ? existing.folder : incoming.folder,
+    shortcuts: ownerChanged ? incoming.shortcuts : (existing?.shortcuts ?? incoming.shortcuts),
+    ...((incoming.join_links ?? (ownerChanged ? undefined : existing?.join_links))
+      ? { join_links: incoming.join_links ?? (ownerChanged ? undefined : existing?.join_links) }
+      : {}),
   };
   return [
     ...records.filter((record) => !matches(record)),
     next,
   ].sort((a, b) => a.folder.display_name.localeCompare(b.folder.display_name) || a.share_id.localeCompare(b.share_id));
+}
+
+export function removeAcceptedSharesForProfile(profileId: NostrIdentityId): void {
+  acceptedShares.update((records) => records.filter((record) => record.local_profile_id !== profileId));
 }
 
 export function addShortcutToAcceptedShares(
@@ -196,6 +212,7 @@ function normalizeAcceptedShareRecord(value: unknown): AcceptedShareRecord | nul
   if (
     typeof record.share_id !== 'string'
     || typeof record.local_profile_id !== 'string'
+    || record.share_id === record.local_profile_id
     || typeof record.accepted_at !== 'number'
     || typeof record.invite_payload !== 'string'
     || !record.folder

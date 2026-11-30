@@ -72,9 +72,11 @@ export function queryRelaysDirectly(
       }
       const event = frame[0] === 'EVENT' ? frame[2] as Event : null;
       if (!event || typeof event.id !== 'string' || seen.has(event.id) || !answers(filters, event)) return;
-      seen.add(event.id);
       // The worker checks what it relays; here that is this code's job.
-      if (!stopped && verifyEvent(event)) onEvent(event);
+      if (!stopped && verifyEvent(event)) {
+        seen.add(event.id);
+        onEvent(event);
+      }
     };
     socket.onclose = () => sockets.delete(socket);
     socket.onerror = () => socket.close();

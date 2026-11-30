@@ -495,17 +495,33 @@ interface StableThumbnailUrlOptions {
 }
 
 function isAllowedExplicitThumbnailUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/htree/')) return true;
   try {
-    const parsed = new URL(url, 'http://localhost');
-    if (parsed.protocol === 'data:' || parsed.protocol === 'blob:') {
-      return false;
-    }
+    const base = typeof window !== 'undefined' && window.location?.href ? window.location.href : 'http://localhost/';
+    const parsed = new URL(trimmed, base);
     if (parsed.protocol === 'htree:') {
       return true;
     }
-    return parsed.pathname.includes('/htree/');
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    const allowedOrigins = new Set<string>();
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      allowedOrigins.add(window.location.origin);
+    }
+    const prefix = getHtreePrefix();
+    if (prefix) {
+      try {
+        allowedOrigins.add(new URL(prefix).origin);
+      } catch {
+        // Ignore malformed prefix.
+      }
+    }
+    return allowedOrigins.has(parsed.origin) && parsed.pathname.startsWith('/htree/');
   } catch {
-    return url.includes('/htree/');
+    return false;
   }
 }
 

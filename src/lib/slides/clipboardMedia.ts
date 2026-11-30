@@ -5,17 +5,18 @@
  */
 import { imagesOf, type ClipboardMedia, type ClipboardPayload } from './clipboard';
 import type { ElementJson } from './model';
-import { dataUrlOf } from '../pictures';
+import { dataUrlOf, fetchBoundedImageBlob } from '../pictures';
+
+const MAX_CLIPBOARD_IMAGE_BYTES = 15 * 1024 * 1024;
 
 async function bytesOf(media: ClipboardMedia | undefined): Promise<Blob | null> {
-  for (const source of [media?.data, media?.url]) {
-    if (!source) continue;
-    try {
-      const response = await fetch(source);
-      if (response.ok) return await response.blob();
-    } catch {
-      // Try the next way of getting it.
-    }
+  if (media?.data && /^data:image\//i.test(media.data)) {
+    const blob = await fetchBoundedImageBlob(media.data, MAX_CLIPBOARD_IMAGE_BYTES, { localOnly: true });
+    if (blob) return blob;
+  }
+  if (media?.url) {
+    const blob = await fetchBoundedImageBlob(media.url, MAX_CLIPBOARD_IMAGE_BYTES, { localOnly: true });
+    if (blob) return blob;
   }
   return null;
 }
@@ -39,13 +40,12 @@ export async function adoptMedia(
   const renamed = new Map<string, string | null>();
   await Promise.all(wanted.map(async (src) => {
     const blob = await bytesOf(payload.media?.[src]);
-    if (!blob || !(blob.type.startsWith('image/') || blob.type === '' || blob.type === 'application/octet-stream')) {
+    if (!blob || !blob.type.startsWith('image/')) {
       renamed.set(src, null);
       return;
     }
-    const type = blob.type.startsWith('image/') ? blob.type : `image/${src.split('.').pop() === 'jpg' ? 'jpeg' : src.split('.').pop() ?? 'png'}`;
     try {
-      renamed.set(src, await addAttachment(new File([blob], `pasted.${extensionFor(type)}`, { type })));
+      renamed.set(src, await addAttachment(new File([blob], `pasted.${extensionFor(blob.type)}`, { type: blob.type })));
     } catch {
       renamed.set(src, null);
     }
@@ -90,22 +90,17 @@ export function readForeignHtml(html: string): { text: string; images: string[] 
 
 /** A picture from another app's HTML as a file, or null when it cannot be read (another site may not allow it). */
 export async function imageFromSource(src: string): Promise<File | null> {
-  try {
-    const response = await fetch(src);
-    if (!response.ok) return null;
-    const blob = await response.blob();
-    if (!blob.type.startsWith('image/')) return null;
-    return new File([blob], `pasted.${extensionFor(blob.type)}`, { type: blob.type });
-  } catch {
-    return null;
-  }
+  const blob = await fetchBoundedImageBlob(src, MAX_CLIPBOARD_IMAGE_BYTES);
+  if (!blob) return null;
+  return new File([blob], `pasted.${extensionFor(blob.type)}`, { type: blob.type });
 }
 
 /** Reads the picture at `url` into a data URL, so its bytes travel with what is copied; null when it cannot be read or is too large. */
 export async function dataUrlAt(url: string, signal?: AbortSignal): Promise<string | null> {
+  const blob = await fetchBoundedImageBlob(url, 12 * 1024 * 1024, { localOnly: true, signal });
+  if (!blob) return null;
   try {
-    const blob = await (await fetch(url, { signal })).blob();
-    return blob.size > 12 * 1024 * 1024 ? null : await dataUrlOf(blob);
+    return await dataUrlOf(blob);
   } catch {
     return null;
   }

@@ -6,7 +6,7 @@
  * borders, merged cells); scripts, links and everything else are left out.
  */
 import type { Rect } from './address';
-import type { CellRaw, CellStyle } from './model';
+import { sanitizeCellStyle, type CellRaw, type CellStyle } from './model';
 
 export interface PastedCell {
   text: string;
@@ -37,6 +37,8 @@ export interface PastedTable {
 }
 
 const MAX_CELLS = 200_000;
+const MAX_PASTED_ROWS = 10_000;
+const MAX_PASTED_COLS = 1_000;
 
 function hex(value: string): string | null {
   const text = value.trim().toLowerCase();
@@ -267,12 +269,14 @@ export function readHtmlTable(html: string): PastedTable | null {
   const merges: Rect[] = [];
   const pictures: PastedPicture[] = [];
   let count = 0;
-  const rows = [...table.querySelectorAll('tr')].filter(tr => tr.closest('table') === table);
+  const rows = [...table.querySelectorAll('tr')].filter(tr => tr.closest('table') === table).slice(0, MAX_PASTED_ROWS);
   rows.forEach((tr, row) => {
+    if (count > MAX_CELLS) return;
     let col = 0;
     for (const cell of tr.children) {
       if (cell.tagName !== 'TD' && cell.tagName !== 'TH') continue;
       while (taken[row]?.[col]) col += 1;
+      if (col >= MAX_PASTED_COLS) break;
       const rowSpan = Math.max(1, Math.min(1000, Number(cell.getAttribute('rowspan')) || 1));
       const colSpan = Math.max(1, Math.min(100, Number(cell.getAttribute('colspan')) || 1));
       count += rowSpan * colSpan;
@@ -289,7 +293,7 @@ export function readHtmlTable(html: string): PastedTable | null {
       const irisStyle = cell.getAttribute('data-iris-style');
       if (irisStyle) {
         try {
-          style = JSON.parse(irisStyle) as CellStyle;
+          style = sanitizeCellStyle(JSON.parse(irisStyle));
         } catch {
           // Keep what the CSS said.
         }
@@ -311,8 +315,9 @@ export function readHtmlTable(html: string): PastedTable | null {
       col += colSpan;
     }
   });
-  const width = Math.max(0, ...cells.map(line => line?.length ?? 0));
-  const filled = Array.from({ length: cells.length }, (_unused, row) => Array.from({ length: width }, (_unused2, col) => cells[row]?.[col] ?? null));
+  const width = Math.min(MAX_PASTED_COLS, Math.max(0, ...cells.map(line => line?.length ?? 0)));
+  const maxRowsForWidth = width > 0 ? Math.min(cells.length, Math.floor(MAX_CELLS / width)) : 0;
+  const filled = Array.from({ length: maxRowsForWidth }, (_unused, row) => Array.from({ length: width }, (_unused2, col) => cells[row]?.[col] ?? null));
   // Places no cell reached are empty cells, not merged ones.
   const out = filled.map((line, row) => line.map((cell, col) => cell ?? (taken[row]?.[col] ? null : { text: '', style: {} })));
   return { cells: out, merges, pictures, fromIris };

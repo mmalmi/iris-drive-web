@@ -17,6 +17,7 @@
   let canvasElement: HTMLCanvasElement | undefined = $state();
   let stream: MediaStream | null = $state(null);
   let animationId: number | null = $state(null);
+  let closed = false;
   let error = $state('');
   let jsQR: typeof jsQRDecoder | undefined;
   void import('jsqr').then((module) => {
@@ -40,6 +41,10 @@
         video: { facingMode: 'environment' }, // Use back camera if available
       })
       .then((mediaStream) => {
+        if (closed) {
+          mediaStream.getTracks().forEach((track) => track.stop());
+          return;
+        }
         stream = mediaStream;
         if (videoElement) {
           videoElement.srcObject = mediaStream;
@@ -47,7 +52,7 @@
         }
 
         const scanQRCode = () => {
-          if (!videoElement || !canvasElement || !ctx) return;
+          if (closed || !videoElement || !canvasElement || !ctx) return;
 
           if (videoElement.readyState === videoElement.HAVE_ENOUGH_DATA) {
             // Set canvas dimensions to match video
@@ -68,6 +73,7 @@
             if (code) {
               // QR code found - extract npub from scanned text
               const text = code.data;
+              cleanup();
               onScanSuccess(text);
               return; // Stop scanning after success
             }
@@ -80,12 +86,14 @@
         scanQRCode();
       })
       .catch((err) => {
+        if (closed) return;
         console.error('Error accessing camera:', err);
         error = 'Unable to access camera. Please make sure you have granted camera permissions.';
       });
   }
 
   function cleanup() {
+    closed = true;
     if (animationId !== null) {
       cancelAnimationFrame(animationId);
       animationId = null;

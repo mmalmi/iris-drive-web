@@ -34,14 +34,26 @@ export function resolveShareRecipientFromProfileEvidence(
     throw new Error('representative pubkey is invalid');
   }
   const projection = projectNostrIdentityRoster(profileId, rosterOps);
+  const rosterOpById = new Map(rosterOps.map((op) => [op.op_id, op]));
+  const matchingAcceptances = acceptances.filter((acceptance) => {
+    const refId = acceptance.content.roster_op_id;
+    if (!refId) return true;
+    const op = rosterOpById.get(refId);
+    return Boolean(
+      op
+      && op.content.profile_id === profileId
+      && op.content.op.op === 'add_facet'
+      && op.content.op.facet.pubkey === acceptance.content.facet_pubkey,
+    );
+  });
   const representativeFacet = projection.active_facets[normalizedRepresentative];
   if (!representativeFacet) {
     throw new Error(`representative pubkey is not active in NostrIdentity ${profileId}`);
   }
-  if (!representativeHasActiveSelfLink(projection, normalizedRepresentative, representativeFacet, acceptances)) {
+  if (!representativeHasActiveSelfLink(projection, normalizedRepresentative, representativeFacet, matchingAcceptances)) {
     throw new Error('representative pubkey has no active self-signed profile link');
   }
-  const appPubkeys = acceptedShareAppPubkeys(projection, acceptances);
+  const appPubkeys = acceptedShareAppPubkeys(projection, matchingAcceptances);
   if (appPubkeys.length === 0) {
     throw new Error('resolved NostrIdentity has no accepted AppKeys for sharing');
   }
@@ -51,7 +63,7 @@ export function resolveShareRecipientFromProfileEvidence(
     representative_npub: nip19.npubEncode(normalizedRepresentative),
     display_name: displayName ?? representativeFacet.label,
     app_pubkeys: appPubkeys,
-    linked_social_pubkeys: acceptedSocialPubkeys(projection, acceptances),
+    linked_social_pubkeys: acceptedSocialPubkeys(projection, matchingAcceptances),
   };
 }
 
@@ -159,6 +171,9 @@ export function isFacetAcceptanceActiveInRoster(
   projection: NostrIdentityRosterProjection,
 ): boolean {
   if (acceptance.content.profile_id !== projection.profile_id) return false;
+  if (acceptance.content.roster_op_id && !projection.accepted_op_ids.includes(acceptance.content.roster_op_id)) {
+    return false;
+  }
   const facet = projection.active_facets[acceptance.content.facet_pubkey];
   if (!facet) return false;
   return acceptance.content.purposes.every((purpose) => facetHasPurpose(facet, purpose));

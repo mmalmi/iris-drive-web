@@ -137,12 +137,22 @@ function rewriteRelativeReferences(
   });
 }
 
-function isRemoteHttpUrl(value: string): boolean {
+function currentBaseUrl(): string {
+  return typeof window !== 'undefined' && window.location?.href ? window.location.href : 'https://drive.iris.to/';
+}
+
+function resolveRemoteHttpUrl(value: string): string | null {
   try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
+    const base = currentBaseUrl();
+    const url = new URL(value, base);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    if (isHtreeMediaUrl(value)) return null;
+    if (value.startsWith('//') || /^https?:/i.test(value)) {
+      return url.href;
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -150,13 +160,15 @@ function isHtreeMediaUrl(value: string): boolean {
   if (value.startsWith('/htree/')) return true;
 
   try {
-    return new URL(value).pathname.startsWith('/htree/');
+    if (typeof window === 'undefined' || !window.location?.origin) return false;
+    const url = new URL(value, window.location.href);
+    return url.origin === window.location.origin && url.pathname.startsWith('/htree/');
   } catch {
     return false;
   }
 }
 
-function blockRemoteImage(image: HTMLImageElement): void {
+function blockRemoteImage(image: Element): void {
   const placeholder = document.createElement('span');
   placeholder.className = 'markdown-remote-image-blocked';
   const alt = image.getAttribute('alt')?.trim();
@@ -176,10 +188,35 @@ async function rewriteRemoteImagesInHtml(
   const template = document.createElement('template');
   template.innerHTML = html;
 
-  const images = Array.from(template.content.querySelectorAll<HTMLImageElement>('img[src]'));
+  // Strip or neutralize remote-loading attributes on non-<img> media elements so
+  // untrusted markdown cannot bypass remote-image blocking or imgproxy.
+  for (const el of template.content.querySelectorAll('source[srcset], source[src]')) {
+    const src = el.getAttribute('src')?.trim() ?? '';
+    if (!src || !isHtreeMediaUrl(src)) el.remove();
+  }
+  for (const el of template.content.querySelectorAll<HTMLElement>('[poster]')) {
+    const poster = el.getAttribute('poster')?.trim() ?? '';
+    if (!poster || !isHtreeMediaUrl(poster)) el.removeAttribute('poster');
+  }
+  for (const el of template.content.querySelectorAll('video[src], audio[src]')) {
+    const src = el.getAttribute('src')?.trim() ?? '';
+    if (src && !isHtreeMediaUrl(src) && resolveRemoteHttpUrl(src)) {
+      el.removeAttribute('src');
+    }
+  }
+
+  const images = Array.from(template.content.querySelectorAll<HTMLImageElement>('img'));
   await Promise.all(images.map(async (image) => {
     const src = image.getAttribute('src')?.trim();
-    if (!src || isHtreeMediaUrl(src) || !isRemoteHttpUrl(src)) return;
+    const hasSrcset = image.hasAttribute('srcset');
+    if (hasSrcset) image.removeAttribute('srcset');
+    if (!src) {
+      if (hasSrcset) blockRemoteImage(image);
+      return;
+    }
+    if (isHtreeMediaUrl(src)) return;
+    const remoteUrl = resolveRemoteHttpUrl(src);
+    if (!remoteUrl) return;
 
     if (!proxyRemoteImages) {
       blockRemoteImage(image);
@@ -187,14 +224,13 @@ async function rewriteRemoteImagesInHtml(
     }
 
     try {
-      const proxied = await generateProxyUrlAsync(src, {}, imgproxyConfig);
-      if (!proxied || proxied === src) {
+      const proxied = await generateProxyUrlAsync(remoteUrl, {}, imgproxyConfig);
+      if (!proxied || proxied === remoteUrl || proxied === src) {
         blockRemoteImage(image);
         return;
       }
 
       image.setAttribute('src', proxied);
-      image.removeAttribute('srcset');
     } catch (error) {
       console.error('Failed to rewrite markdown image through imgproxy:', error);
       blockRemoteImage(image);

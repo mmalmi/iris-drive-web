@@ -31,6 +31,8 @@ import {
 } from './responses';
 
 const STORE_AFTER_MS = 600;
+const MAX_HELD_RESPONSES = 500;
+const HEX_ID = /^[0-9a-f]{64}$/;
 
 // Answers are sent with back-dated times, which a live subscription can pass
 // over; the relays are asked again now and then, less and less often.
@@ -183,14 +185,19 @@ export class FormResponses {
   }
 
   async #take(received: ReceivedAnswers): Promise<void> {
-    if (this.#destroyed || this.#known.has(received.id)) return;
+    if (this.#destroyed || this.#known.has(received.id) || !HEX_ID.test(received.id)) return;
     const form = this.#form();
+    if (!form.open) return;
     if (form.who === 'network' && !await this.#within(received.from, form.reach)) {
+      if (!this.#held.has(received.id) && this.#held.size >= MAX_HELD_RESPONSES) {
+        const oldest = this.#held.keys().next().value as string | undefined;
+        if (oldest) this.#held.delete(oldest);
+      }
       this.#held.set(received.id, received);
       this.heldBack = this.#held.size;
       return;
     }
-    if (this.#known.has(received.id)) return;
+    if (this.#known.has(received.id) || !this.#form().open) return;
     this.#held.delete(received.id);
     this.heldBack = this.#held.size;
     const response: FormResponse = {

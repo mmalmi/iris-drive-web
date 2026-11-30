@@ -137,6 +137,54 @@ const TEXT_PROPS = new Set<keyof CellStyle>(['c', 'bg', 'a', 'nf', 'va', 'bt', '
 export type BorderSide = 'bt' | 'bb' | 'bl' | 'br';
 
 const EMPTY_STYLE: CellStyle = Object.freeze({});
+const SAFE_HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const SAFE_BORDER = /^[smkdo](?:#(?:[0-9a-f]{3}|[0-9a-f]{6}))?$/i;
+
+export function isSafeHexColor(value: unknown): value is string {
+  return typeof value === 'string' && SAFE_HEX_COLOR.test(value);
+}
+
+export function isSafeBorder(value: unknown): value is string {
+  return typeof value === 'string' && SAFE_BORDER.test(value);
+}
+
+/** Keeps only known CellStyle properties with validated values. */
+export function sanitizeCellStyle(raw: unknown): CellStyle {
+  if (!raw || typeof raw !== 'object') return {};
+  const src = raw as Record<string, unknown>;
+  const out: CellStyle = {};
+  if (src.b === 1) out.b = 1;
+  if (src.i === 1) out.i = 1;
+  if (src.s === 1) out.s = 1;
+  if (src.u === 1) out.u = 1;
+  if (src.w === 1) out.w = 1;
+  if (isSafeHexColor(src.c)) out.c = src.c;
+  if (isSafeHexColor(src.bg)) out.bg = src.bg;
+  if (src.a === 'l' || src.a === 'c' || src.a === 'r') out.a = src.a;
+  if (src.va === 't' || src.va === 'm' || src.va === 'b') out.va = src.va;
+  if (typeof src.fs === 'number' && Number.isFinite(src.fs) && src.fs >= 4 && src.fs <= 200) out.fs = src.fs;
+  if (isSafeBorder(src.bt)) out.bt = src.bt;
+  if (isSafeBorder(src.bb)) out.bb = src.bb;
+  if (isSafeBorder(src.bl)) out.bl = src.bl;
+  if (isSafeBorder(src.br)) out.br = src.br;
+  if (typeof src.nf === 'string' && src.nf.length > 0 && src.nf.length <= 256) out.nf = src.nf;
+  return out;
+}
+
+function sanitizeStylePatch(patch: StylePatch): StylePatch {
+  const out: StylePatch = {};
+  for (const prop of STYLE_PROPS) {
+    if (!Object.hasOwn(patch, prop)) continue;
+    const value = patch[prop];
+    if (value === null || value === 0 || value === '') {
+      (out as Record<string, unknown>)[prop] = value;
+      continue;
+    }
+    const checked = sanitizeCellStyle({ [prop]: value })[prop];
+    if (checked !== undefined) (out as Record<string, unknown>)[prop] = checked;
+  }
+  return out;
+}
 
 export function newId(): string {
   const bytes = new Uint8Array(7);
@@ -331,9 +379,15 @@ export class Sheet {
       style = EMPTY_STYLE;
     } else {
       // What is left after a property switched off above a layer that had it on.
-      const merged: Record<string, unknown> = Object.assign({}, ...layers);
+      const merged: Record<string, unknown> = {};
+      for (const layer of layers) {
+        if (!layer || typeof layer !== 'object') continue;
+        for (const prop of STYLE_PROPS) {
+          if (Object.hasOwn(layer, prop) && layer[prop] !== undefined) merged[prop] = layer[prop];
+        }
+      }
       for (const prop of Object.keys(merged)) if (merged[prop] === 0 || merged[prop] === '') delete merged[prop];
-      style = merged as CellStyle;
+      style = sanitizeCellStyle(merged);
     }
     if (this.styleCache.size > 50_000) this.styleCache.clear();
     this.styleCache.set(key, style);
@@ -354,7 +408,8 @@ export class Sheet {
    * whole rows, whole columns or the whole sheet, which are then styled as
    * such rather than cell by cell.
    */
-  patchStyle(rect: Rect, patch: StylePatch, scope: 'cells' | 'rows' | 'cols' | 'all' = 'cells'): void {
+  patchStyle(rect: Rect, rawPatch: StylePatch, scope: 'cells' | 'rows' | 'cols' | 'all' = 'cells'): void {
+    const patch = sanitizeStylePatch(rawPatch);
     const props = Object.keys(patch) as Array<keyof CellStyle>;
     if (props.length === 0) return;
     const off = (prop: keyof CellStyle): 0 | '' => (TEXT_PROPS.has(prop) ? '' : 0);
@@ -590,12 +645,14 @@ export class Sheet {
   // --- Sizes ---
 
   colWidth(col: number): number {
-    return (this.props.get(`w:${this.cols.ids[col]}`) as number | undefined) ?? DEFAULT_COL_WIDTH;
+    const raw = this.props.get(`w:${this.cols.ids[col]}`);
+    return typeof raw === 'number' && Number.isFinite(raw) ? Math.min(10_000, Math.max(MIN_COL_WIDTH, Math.round(raw))) : DEFAULT_COL_WIDTH;
   }
 
   /** The height someone gave the row, or undefined when it follows its content. */
   rowHeight(row: number): number | undefined {
-    return this.props.get(`h:${this.rows.ids[row]}`) as number | undefined;
+    const raw = this.props.get(`h:${this.rows.ids[row]}`);
+    return typeof raw === 'number' && Number.isFinite(raw) ? Math.min(10_000, Math.max(MIN_ROW_HEIGHT, Math.round(raw))) : undefined;
   }
 
   setColWidth(from: number, to: number, width: number | null): void {
@@ -649,11 +706,15 @@ export class Sheet {
   }
 
   get freezeRows(): number {
-    return Math.min((this.props.get('freezeRows') as number | undefined) ?? 0, Math.max(0, this.rows.length - 1));
+    const raw = this.props.get('freezeRows');
+    const n = typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
+    return Math.min(n, Math.max(0, this.rows.length - 1));
   }
 
   get freezeCols(): number {
-    return Math.min((this.props.get('freezeCols') as number | undefined) ?? 0, Math.max(0, this.cols.length - 1));
+    const raw = this.props.get('freezeCols');
+    const n = typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
+    return Math.min(n, Math.max(0, this.cols.length - 1));
   }
 
   setFreeze(rows: number, cols: number): void {

@@ -20,7 +20,7 @@ import {
 import { createSwFileBridge } from './lib/swFileBridge';
 import { getCachedHtreeMedia, serveHtreeMedia } from './lib/swHtreeMediaCache';
 import { guessMimeType } from './lib/swMime';
-import { addCORPHeader, addCORSHeaders, addCrossOriginHeaders } from './lib/swResponseHeaders';
+import { addCORPHeader, addCrossOriginHeaders, addHtreeSecurityHeaders } from './lib/swResponseHeaders';
 import { APP_FILES_CACHE, appFileUrls, dropOldAppFiles, isAppFile, keepAppFiles } from './lib/swAppFiles';
 
 declare let self: ServiceWorkerGlobalScope;
@@ -191,7 +191,7 @@ self.addEventListener('fetch', (event: FetchEvent) => {
     if (!shouldInterceptHtreeRequestForWorker(rawPath, clientKey, rangeHeader, requestDestination)) {
       event.respondWith(
         getCachedHtreeMedia(event.request).then(cached => (
-          cached ? addCORSHeaders(cached) : fetchSameOriginWithCache(event.request)
+          cached ? addHtreeSecurityHeaders(cached) : fetchSameOriginWithCache(event.request)
         )),
       );
       return;
@@ -213,7 +213,7 @@ self.addEventListener('fetch', (event: FetchEvent) => {
             clientKey,
             event.request.referrer,
           )
-        ), !clientKey && !rangeHeader, event).then(addCORSHeaders),
+        ), !clientKey && !rangeHeader, event).then(addHtreeSecurityHeaders),
       );
       return;
     }
@@ -234,7 +234,7 @@ self.addEventListener('fetch', (event: FetchEvent) => {
             clientKey,
             event.request.referrer,
           )
-        ), !clientKey && !rangeHeader, event).then(addCORSHeaders),
+        ), !clientKey && !rangeHeader, event).then(addHtreeSecurityHeaders),
       );
       return;
     }
