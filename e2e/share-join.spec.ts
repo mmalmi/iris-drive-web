@@ -87,11 +87,20 @@ test.describe('sharing from the browser', () => {
       await page.screenshot({ path: testInfo.outputPath('people-list.png') });
       await page.keyboard.press('Escape');
 
+      const original = page.url();
       // In the owner's Drive the shared document is marked in the list, where everything else is private.
       await page.getByRole('link', { name: 'My Drive' }).click();
       await expect(page.getByTestId('document-entry').getByTestId('access-icon')).toHaveAttribute('data-access', 'people', { timeout: 30_000 });
       await page.screenshot({ path: testInfo.outputPath('owner-drive-list.png') });
-      await page.goBack();
+      await chooseNew(page, 'Document');
+      await page.getByPlaceholder('Document name...').fill('Plan');
+      await page.getByPlaceholder('Document name...').press('Enter');
+      await expect(page.getByTestId('document-title')).toHaveText('Plan (2)');
+      await expect(page.getByTestId('access-badge')).toHaveAttribute('data-access', 'private');
+      await expect(documentBody(page)).toHaveText('');
+      await guest.goto(page.url());
+      await expect(guest.getByTestId('no-access')).toBeVisible();
+      await page.goto(original);
       await expect(documentBody(page)).toContainText('Owner replied.', { timeout: 60_000 });
 
       await guest.goto(`${new URL(guest.url()).origin}/#/shared-with-me`);

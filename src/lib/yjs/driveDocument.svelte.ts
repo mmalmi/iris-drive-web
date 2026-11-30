@@ -736,8 +736,13 @@ export class DriveDocument {
       }
       if (found) {
         return;
-      } else if (this.offline) {
-        if (this.loading) this.unavailable = true;
+      } else if (this.offline && this.loading) {
+        this.unavailable = true;
+        // The local backend may still be opening after an offline reload.
+        // A confirmed absent entry needs a newer root; a failed read can recover on this root.
+        if (!absent && this.#missedLoads++ < 3) {
+          this.#retryLoadTimer = setTimeout(() => void this.#loadStored(this.#currentRoot()), 1000);
+        }
       } else if (this.#missedLoads < MAX_MISSED_LOADS) {
         this.#missedLoads += 1;
         this.#retryLoadTimer = setTimeout(() => void this.#loadStored(this.#currentRoot()), 500);

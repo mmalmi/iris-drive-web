@@ -41,6 +41,17 @@ describe('who can open an item', () => {
     expect(itemAccess({ ...mine, path: ['Plans'], records: [record({})] })).toEqual({ kind: 'people', people: 0 });
   });
 
+  it('counts other active profiles once even if the owner has several linked devices', () => {
+    const folder = record({}).folder;
+    const ids = [ME, 'second', 'third', 'fourth'];
+    folder.members = Object.fromEntries(ids.map(profile_id => [profile_id, { profile_id, status: 'active', role: 'editor' }]));
+    folder.members.removed = { profile_id: 'removed', status: 'revoked', role: 'editor' };
+    folder.participant_profiles = { laptop: ME, phone: ME, tablet: ME };
+    const access = itemAccess({ ...mine, path: ['Plans', 'note.irisdoc'], records: [record({ folder })] });
+    expect(access).toEqual({ kind: 'people', people: 3, inherited: true });
+    expect(describeItemAccess(access!).detail).toBe('Shared with 3 people. Access comes from the shared folder');
+  });
+
   it('does not call a folder with an invite link open to anyone with the link', () => {
     // Joining by invite takes an account and the owner's Drive letting them in.
     const access = itemAccess({ ...mine, path: ['Plans'], records: [record({ join_links: [link] })] })!;

@@ -18,6 +18,7 @@ import { activeShareScope } from '../drive/shareScope';
 import { captureRouteWriteGuard } from '../lib/routeWriteGuard';
 import { get } from 'svelte/store';
 import { withDriveRootLock } from '../lib/driveRootTabs';
+import { waitForTreeRoot } from '../stores/treeRoot';
 import { sameCid } from '../drive/profileDrivePathKindMetadata';
 import { acceptedShares } from '../drive/shareLibrary';
 import { linkShares } from '../drive/linkShares';
@@ -184,6 +185,10 @@ export async function createDocument(title: string, kind: DocumentKind = 'docume
   if (!scope || !treeName) return null;
   const tree = getTree();
   const requested = documentFolderName(title, kind);
+  // A new profile creates its main root during setup. A returning device may still be loading an existing one.
+  if (!getCurrentRootCid() && !await waitForTreeRoot(scope, treeName, 5000)) {
+    throw new Error('The folder is not available yet. Open it before creating a document.');
+  }
   return inTurn(() => withDriveRootLock(scope, treeName, async () => {
     if (!isCurrent()) return null;
     const state = useNostrStore.getState();
@@ -200,7 +205,8 @@ export async function createDocument(title: string, kind: DocumentKind = 'docume
         }
       }
       for (const link of get(linkShares)) {
-        if (link.profile === profile && (link.share ?? profile) === scope && link.access !== 'off') reservePath(link.path);
+        const inThisDrive = link.share ? link.share === scope : link.profile === profile && scope === profile;
+        if (inThisDrive && link.access !== 'off') reservePath(link.path);
       }
     }
 
@@ -208,13 +214,13 @@ export async function createDocument(title: string, kind: DocumentKind = 'docume
     for (let attempt = 0; attempt < 4; attempt++) {
       if (!isCurrent()) return null;
       const root = getCurrentRootCid();
-      if (!root && (parentPath.length || scope !== profile || treeName !== 'main')) throw new Error('Wait for this folder to load before creating a document.');
-      const base = root ?? empty;
-      const parent = parentPath.length ? await tree.resolvePath(base, parentPath) : { type: LinkType.Dir, cid: base };
+      if (!root) throw new Error('The folder is not available yet.');
+      const signal = AbortSignal.timeout(navigator.onLine ? 30_000 : 4000);
+      const parent = parentPath.length ? await tree.resolvePath(root, parentPath, signal) : { type: LinkType.Dir, cid: root };
       if (parent?.type !== LinkType.Dir) throw new Error('The folder could not be opened.');
-      const entries = await tree.listDirectory(parent.cid);
+      const entries = await tree.listDirectory(parent.cid, signal);
       const name = freeName(requested, new Set([...taken, ...entries.map(entry => entry.name)]));
-      const next = await setEntryForDriveRoute(tree, base, parentPath, name, { cid: empty, size: 0, type: LinkType.Dir }, { npub: scope, treeName }, state);
+      const next = await setEntryForDriveRoute(tree, root, parentPath, name, { cid: empty, size: 0, type: LinkType.Dir }, { npub: scope, treeName }, state);
       if (!isCurrent()) return null;
       if (!sameCid(getCurrentRootCid() ?? undefined, root ?? undefined)) continue;
       if (!saveOwnTreeRoot(scope, treeName, next)) throw new Error('You cannot create a document in this folder.');
