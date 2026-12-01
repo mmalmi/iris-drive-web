@@ -58,7 +58,9 @@ test.describe('documents in a Drive', () => {
 
     await page.context().setOffline(true);
     try {
-      await page.evaluate(hash => { location.hash = hash; }, new URL(first).hash);
+      await page.getByRole('link', { name: 'Recent', exact: true }).first().click();
+      await page.getByTestId('recents-view').getByTitle('test doc', { exact: true }).click();
+      await expect(page).toHaveURL(first);
       await expect(documentBody(page)).toContainText('Original text');
       await typeInDocument(page, ' while offline');
       await expectSaved(page);

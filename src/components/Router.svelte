@@ -6,11 +6,11 @@
   import { matchRoute } from '../lib/router.svelte';
   import { matchDirectContentRoute } from '../lib/directContentRoute';
 
-  // Only the Drive itself is part of the first download; every other page
-  // loads when it is first opened.
   import { isNostrIdentityId } from '../utils/route';
   import HomeRoute from '../routes/HomeRoute.svelte';
   import TreeRoute from '../routes/TreeRoute.svelte';
+  // A saved document can be reopened from Recent on the first offline visit.
+  import RecentRoute from '../routes/RecentRoute.svelte';
 
   // Route definitions with patterns
   // Note: More specific routes must come before less specific ones
@@ -122,9 +122,7 @@
       <TrashRoute />
     {/await}
   {:else if route.id === 'recent'}
-    {#await import('../routes/RecentRoute.svelte') then { default: RecentRoute }}
-      <RecentRoute />
-    {/await}
+    <RecentRoute />
   {:else if route.id === 'photos'}
     {#await import('../routes/PhotosRoute.svelte') then { default: PhotosRoute }}
       <PhotosRoute />
