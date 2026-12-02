@@ -25,7 +25,10 @@ test.describe('document edit links', () => {
     await expect(mode).toHaveValue('link');
     const viewLink = await copiedLink(page);
     await mode.selectOption('edit');
-    await expect(mode).toHaveValue('edit');
+    const accessError = page.getByTestId('general-access-error');
+    await expect.poll(async () => await accessError.isVisible() ? accessError.innerText() : mode.inputValue(), {
+      message: 'The owner can copy a confirmed edit link', timeout: 45_000,
+    }).toBe('edit');
     const editLink = await copiedLink(page);
     expect(new URL(editLink).search).toBe('?app=docs');
     await page.screenshot({ path: testInfo.outputPath('document-edit-link.png'), mask: [page.getByTestId('general-access-link')] });

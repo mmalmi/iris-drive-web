@@ -4,7 +4,7 @@ import { rememberEditor } from '../../drive/editLinkEditors';
 import { nostr, nostrStore } from '../../nostr';
 import { getSecretKey } from '../../nostr/auth';
 import { getTree } from '../../store';
-import { getWorkerAdapter } from '../../workerAdapter';
+import { publishDocumentEditEvent, readDocumentEditPermissions } from '../../drive/documentEditRelay';
 import { getEffectiveBlossomServers } from '../runtimeNetwork';
 import { settingsStore } from '../../stores/settings';
 import {
@@ -63,6 +63,7 @@ export class EditLinkChannel {
   private signedPolicy?: Event;
   private readonly decisions = new Map<string, { event: Event; allow: boolean }>();
   private history = false;
+  private offlineHistory = false;
   private publishing?: Promise<void>;
   private readonly uploadKey = generateSecretKey();
   private stopped = false;
@@ -83,6 +84,7 @@ export class EditLinkChannel {
       this.editor = getPublicKey(this.writer);
     }
     const policyKey = storageKey(options.room, 'policy');
+    try { this.offlineHistory = localStorage.getItem(policyKey + '.checked') === '1'; } catch { /* Online confirmation required. */ }
     const takePolicy = (event: Event) => {
       const decision = readEditorDecision(options.room, options.readKey, event);
       if (decision) {
@@ -102,18 +104,20 @@ export class EditLinkChannel {
       this.retry();
     };
     try {
-      for (const key of Object.keys(localStorage).filter(key => key.startsWith(policyKey + '.'))) takePolicy(JSON.parse(localStorage.getItem(key)!));
+      for (const key of Object.keys(localStorage).filter(key => key.startsWith(policyKey + '.') && key !== policyKey + '.checked')) takePolicy(JSON.parse(localStorage.getItem(key)!));
       const cached = localStorage.getItem(policyKey);
       if (cached) takePolicy(JSON.parse(cached));
     } catch { /* A fresh signed policy is required. */ }
     const policy = nostr.subscribe(editFilter(options.room, 'policy'), { closeAfterHistory: false });
     policy.on('event', takePolicy);
-    policy.on('history', status => {
-      if (!status.complete) return;
+    this.stops.push(readDocumentEditPermissions(options.room, options.readKey, events => {
+      for (const event of events) takePolicy(event);
       this.history = true;
+      this.offlineHistory = true;
+      try { localStorage.setItem(policyKey + '.checked', '1'); } catch { /* For this visit only. */ }
       options.onPermission(this.canWrite);
       this.retry();
-    });
+    }));
     const stream = nostr.subscribe(editFilter(options.room, 'stream'), { closeAfterHistory: false });
     stream.on('event', event => {
       if (!newer(event, this.heads.get(event.pubkey))) return;
@@ -138,7 +142,7 @@ export class EditLinkChannel {
   private permitted(editor: string): boolean {
     const subject = editorPolicyId(this.options.room, editor);
     const allowed = this.decisions.get(subject)?.allow ?? !this.policy?.blocked?.includes(subject);
-    return allowed && !this.stopped && (this.history || (this.options.visitor && !navigator.onLine)) && !!this.policy?.enabled && !this.policy.denied.includes(subject) && this.options.allows(editor);
+    return allowed && !this.stopped && (this.history || (this.options.visitor && this.offlineHistory && !navigator.onLine)) && !!this.policy?.enabled && !this.policy.denied.includes(subject) && this.options.allows(editor);
   }
 
   accepts(editor: string): boolean { return this.permitted(editor); }
@@ -246,8 +250,7 @@ export class EditLinkChannel {
         const result = await getTree().push({ hash: fromHex(head.root.hash), key: fromHex(head.root.key) }, target, { concurrency: 2 });
         if (result.errors.length || !(result.pushed || result.skipped)) throw new Error('Could not send document changes');
         if (!this.canWrite) return;
-        const receipt = await getWorkerAdapter()?.publish(event);
-        if (!receipt?.remoteAccepted) throw new Error('Document edits are waiting for relay confirmation');
+        await publishDocumentEditEvent(event);
         // Keep the latest accepted head for this stream so a returning offline editor
         // can recover their own edits before the original account has incorporated them.
         if (localStorage.getItem(key) === raw) {

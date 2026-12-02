@@ -39,6 +39,7 @@ import {
   type LinkSubject,
 } from './linkShares';
 import { createEditGrant, editorDecision, editorPolicyId, policyEvent } from './documentEditLink';
+import { publishDocumentEditEvent } from './documentEditRelay';
 import { KIND_DRIVE_ROOT } from './protocolTypes';
 
 const DRIVE_ID = 'main';
@@ -252,8 +253,7 @@ async function sendPolicy(key: string): Promise<void> {
     let raw: string | null;
     while ((raw = localStorage.getItem(key))) {
       const event: Event = JSON.parse(raw);
-      const receipt = await getWorkerAdapter()?.publish(event);
-      if (!receipt?.remoteAccepted) throw new Error('Waiting for the document permission to sync');
+      await publishDocumentEditEvent(event);
       if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
     }
   })().finally(() => publishingPolicies.delete(key));
