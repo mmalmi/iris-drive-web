@@ -171,7 +171,7 @@
           <label class="flex items-center justify-between gap-2 pt-2 text-sm">
             <span title={key}>Editor {key.slice(0, 8)}</span>
             <select class="pick" aria-label={'Permission for editor ' + key.slice(0, 8)}
-              value={restricted.includes(key) || own?.blockedEditors.includes(key) ? 'view' : 'edit'}
+              value={restricted.includes(key) || own?.blockedEditors?.includes(key) ? 'view' : 'edit'}
               disabled={busy || restricted.includes(key)} onchange={event => void changeEditor(key, event)}>
               <option value="edit">Can edit</option>
               <option value="view">Can view</option>

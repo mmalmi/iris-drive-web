@@ -1,14 +1,14 @@
 import { BlossomStore, fromHex, LinkType, toHex, type CID } from '@hashtree/core';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools';
 import { rememberEditor } from '../../drive/editLinkEditors';
-import { nostr } from '../../nostr';
+import { nostr, nostrStore } from '../../nostr';
 import { getSecretKey } from '../../nostr/auth';
 import { getTree } from '../../store';
 import { getWorkerAdapter } from '../../workerAdapter';
 import { getEffectiveBlossomServers } from '../runtimeNetwork';
 import { settingsStore } from '../../stores/settings';
 import {
-  editorPolicyId, editFilter, headEvent, readEditorDecision, readHeadEvent, readPolicy, signEnrollment, signWriterHead,
+  editorPolicyId, editFilter, headEvent, readEditorDecision, readHeadEvent, readPolicy, signEnrollment, signWriterHead, writerHeadTemplate,
   type EditPolicy, type EditRoom, type WriterHead,
 } from '../../drive/documentEditLink';
 
@@ -52,7 +52,7 @@ function newer(event: Event, previous?: Event): boolean {
 
 /** One replaceable, encrypted head per tab/stream. Each root retains every batch in that stream. */
 export class EditLinkChannel {
-  private readonly writer: Uint8Array;
+  private readonly writer: Uint8Array | null;
   private readonly editor: string;
   private stream = generateSecretKey();
   private entries: Change[] = [];
@@ -73,8 +73,15 @@ export class EditLinkChannel {
   private readonly retry = () => { this.flush(); this.applyHeads(); };
 
   constructor(private readonly options: Options) {
-    this.writer = getSecretKey() ?? guestKey(options.room);
-    this.editor = getPublicKey(this.writer);
+    const account = nostrStore.getState();
+    if (account.isLoggedIn && account.pubkey) {
+      this.editor = account.pubkey;
+      const secret = getSecretKey();
+      this.writer = secret && getPublicKey(secret) === this.editor ? secret : null;
+    } else {
+      this.writer = guestKey(options.room);
+      this.editor = getPublicKey(this.writer);
+    }
     const policyKey = storageKey(options.room, 'policy');
     const takePolicy = (event: Event) => {
       const decision = readEditorDecision(options.room, options.readKey, event);
@@ -194,7 +201,11 @@ export class EditLinkChannel {
       const dir = await tree.putDirectory(entries.map(e => ({ ...e, type: LinkType.File })));
       if (!dir.cid.key || !this.canWrite) throw new Error('Cannot publish this edit');
       const room = this.options.room;
-      const head = signWriterHead(room, this.writer, signEnrollment(room, this.editor), { hash: toHex(dir.cid.hash), key: toHex(dir.cid.key) });
+      const enrollment = signEnrollment(room, this.editor);
+      const root = { hash: toHex(dir.cid.hash), key: toHex(dir.cid.key) };
+      const head = this.writer ? signWriterHead(room, this.writer, enrollment, root)
+        : await nostr.signEvent(writerHeadTemplate(room, enrollment, root));
+      if (head.pubkey !== this.editor || !this.canWrite) throw new Error('Editor identity changed');
       const at = Math.max(Math.floor(Date.now() / 1000), this.announcedAt + 1);
       const event = headEvent(room, this.options.readKey, this.stream, head, at);
       // The exact signed head can be retried after a tab closes. No signing key is stored here.

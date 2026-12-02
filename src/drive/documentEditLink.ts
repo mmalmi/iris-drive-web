@@ -64,7 +64,11 @@ export function signEnrollment(room: EditRoom, editor: string): Event {
 }
 
 export function signWriterHead(room: Credential, editor: Uint8Array, enrollment: Event, root: EncryptedFile): Event {
-  return finalizeEvent(template('head', room.topic, JSON.stringify({ enrollment, root }), Math.floor(Date.now() / 1000)), editor);
+  return finalizeEvent(writerHeadTemplate(room, enrollment, root), editor);
+}
+
+export function writerHeadTemplate(room: Credential, enrollment: Event, root: EncryptedFile): EventTemplate {
+  return template('head', room.topic, JSON.stringify({ enrollment, root }), Math.floor(Date.now() / 1000));
 }
 
 export function readWriterHead(room: Credential, event: Event): WriterHead | null {
