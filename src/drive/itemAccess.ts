@@ -28,7 +28,7 @@ export type ItemAccess =
   /** People who were added or joined, and nobody else. */
   | ({ kind: 'people' } & SharedWithPeople)
   /** Anyone who has the link can open it; `shared` when people were also added, who may edit it. */
-  | { kind: 'link'; shared?: SharedWithPeople }
+  | { kind: 'link'; editable?: boolean; shared?: SharedWithPeople }
   /** Anyone can find and open it; `shared` as for a link. */
   | { kind: 'public'; shared?: SharedWithPeople };
 
@@ -78,7 +78,7 @@ function sharedAccess(record: AcceptedShareRecord): PeopleAccess {
 function withLink(access: PeopleAccess, link: LinkShare | null): ItemAccess {
   if (!link) return access;
   const shared: SharedWithPeople = { people: access.people, ...(access.invite && { invite: true }), ...(access.inherited && { inherited: true }), ...(access.unknownRecipients && { unknownRecipients: true }) };
-  return { kind: link.access === 'public' ? 'public' : 'link', shared };
+  return { kind: link.access === 'public' ? 'public' : 'link', ...(link.editableByLink && { editable: true }), shared };
 }
 
 /** The link in force over an item of a shared folder: one its owner made in My Drive, or one made in the folder. */
@@ -121,7 +121,7 @@ export function createItemAccessLookup(
         const owned = ownedShareAtPath(path, profileId, records);
         if (owned) return atPath(owned.record, owned.rest, profileId);
         const link = linkShareCovering(path, profileId, links);
-        if (link) return { kind: link.access === 'public' ? 'public' : 'link' };
+        if (link) return { kind: link.access === 'public' ? 'public' : 'link', ...(link.editableByLink && { editable: true }) };
         return { kind: 'private' };
       }
       if (joined) return atPath(joined, path, profileId);
@@ -163,7 +163,7 @@ export function describeItemAccess(access: ItemAccess): { label: string; detail:
     case 'link':
       return {
         label: 'Anyone with the link',
-        detail: ['Anyone with the link can view this', ...alsoShared(access.shared)].join('. '),
+        detail: [access.editable ? 'Anyone with the link can edit this' : 'Anyone with the link can view this', ...alsoShared(access.shared)].join('. '),
         icon: 'i-lucide-link',
       };
     case 'public':

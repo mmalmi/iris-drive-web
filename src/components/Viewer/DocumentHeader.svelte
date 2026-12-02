@@ -116,7 +116,7 @@
       spellcheck="false"
       data-testid="document-title-input"
     />
-  {:else if drive.canEdit && !drive.loading}
+  {:else if drive.canManage && !drive.loading}
     <h1 class="text-sm font-semibold text-text-1 min-w-0 flex" data-testid="document-title">
       <button type="button" class="title-button truncate" onclick={() => { renaming = true; }} title="Rename">{drive.title}</button>
     </h1>
@@ -126,7 +126,7 @@
   {#if !drive.canEdit && !drive.loading && !drive.gone}
     <span class="shrink-0 text-xs px-2 py-0.5 rounded-full bg-surface-2 text-text-2" data-testid="document-view-only">View only</span>
   {/if}
-  <AccessBadge access={drive.access} label onclick={drive.canEdit ? () => void drive.share() : undefined} />
+  <AccessBadge access={drive.access} label onclick={drive.canManage ? () => void drive.share() : undefined} />
 
   <div class="ml-auto flex items-center gap-1 shrink-0">
     <PresenceAvatars presence={drive.presence} />
@@ -147,7 +147,7 @@
       {/if}
     </span>
     {@render children?.()}
-    {#if !editorMenu && drive.canEdit && !drive.loading}
+    {#if !editorMenu && drive.canManage && !drive.loading}
       <button onclick={openMenu} class="btn-circle btn-ghost" title="More" aria-label="More" data-testid="document-more">
         <span class="i-lucide-ellipsis-vertical text-base"></span>
       </button>
@@ -155,7 +155,7 @@
     <button onclick={() => void drive.share()} class="btn-circle btn-ghost" title="Share" aria-label="Share" data-testid="document-share">
       <span class="i-lucide-share text-base"></span>
     </button>
-    {#if drive.canEdit}
+    {#if drive.canManage}
       <button onclick={() => void drive.delete().catch(error => showToast('error', error instanceof Error ? error.message : 'Could not delete the document'))} class="btn-circle btn-ghost" title="Delete {noun}" aria-label="Delete {noun}" data-testid="document-delete">
         <span class="i-lucide-trash-2 text-base"></span>
       </button>

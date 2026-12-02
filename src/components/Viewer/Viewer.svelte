@@ -143,7 +143,8 @@
     if (!route.npub || !route.treeName) return '';
     const pathKey = route.path.join('/');
     const linkKey = route.params.get('k') ?? '';
-    return `${route.npub}/${route.treeName}/${pathKey}?k=${linkKey}`;
+    const edit = route.params.get('e') ?? '';
+    return JSON.stringify([route.npub, route.treeName, pathKey, linkKey, edit]);
   });
 
   // Track file visits in recents. While a new path resolves, "viewing a file"

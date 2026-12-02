@@ -4,6 +4,7 @@ import {
   buildLinkShareNotes,
   buildShareLinkNotes,
   canSetLinkAccess,
+  folderRestrictedEditors,
   linkShareCovering,
   linkShareOf,
   linkShareUrl,
@@ -16,6 +17,7 @@ import {
   readShareLinkNote,
   type LinkShare,
 } from '../src/drive/linkShares';
+import { createEditGrant, grantForVisitor, grantToken } from '../src/drive/documentEditLink';
 import { describeItemAccess, itemAccess } from '../src/drive/itemAccess';
 import { addShareRecipients, createSharedFolder } from '../src/drive/shareAdmin';
 import type { AcceptedShareRecord } from '../src/drive/shareLibrary';
@@ -210,4 +212,29 @@ describe('items shared with people that also open by link', () => {
     expect(canSetLinkAccess({ scope: folder.share_id, path: [] }, GUEST, guestPubkey, [theirRecord])).toBe(false);
     expect(canSetLinkAccess({ scope: ME, path: ['plan.txt'] }, ME, ownerPubkey, [])).toBe(true);
   });
+});
+
+it('sends an edit grant only to account devices, with folder roles taking priority', () => {
+  const owner = generateSecretKey(), device = generateSecretKey(), reader = generateSecretKey();
+  const pubkey = getPublicKey(owner), readerKey = getPublicKey(reader);
+  const target = { npub: nip19.npubEncode(pubkey), tree: 'Draft', name: 'Draft.irisdoc' };
+  const grant = createEditGrant(owner, target);
+  let folder = createSharedFolder({ signerSecretKey: owner, ownerProfileId: ME, ownerDevices: [{ pubkey }], sourcePath: 'Trip', displayName: 'Trip', createdAt: 100 });
+  folder = addShareRecipients(folder, owner, [{ profile_id: GUEST, app_pubkey: readerKey, role: 'reader', display_name: 'Guest' }], 110);
+  const record = link({ path: 'Trip/Draft.irisdoc', npub: target.npub, tree: target.tree, edit: { ...grant, name: target.name, denied: [], policyTime: 112 }, editableByLink: true });
+  const readerRecord = shared('Trip', { share_id: folder.share_id, local_profile_id: GUEST, folder });
+  const ownerRecord = { ...readerRecord, local_profile_id: ME };
+  expect(folderRestrictedEditors(record, [ownerRecord])).toEqual([readerKey]);
+  const [toReader] = buildShareLinkNotes(owner, record, { share: folder.share_id, inner: [target.name] }, [readerKey], 113);
+  const publicMode = readShareLinkNote(toReader!, reader, GUEST, [readerRecord]);
+  expect(publicMode?.editableByLink).toBe(true);
+  for (const secret of [grant.secret, grant.managerSecret, record.key]) expect(JSON.stringify(publicMode)).not.toContain(secret);
+  const [toDevice] = buildLinkShareNotes(owner, record, [getPublicKey(device)], 114);
+  expect(readLinkShareNote(toDevice!, device, { profile: ME, devices: new Set([pubkey, getPublicKey(device)]) })).toEqual(record);
+  const url = new URL(linkShareUrl(record));
+  expect(url.search).toBe('?app=docs');
+  expect(url.hash).toContain('&e=' + grantToken(grant));
+  expect(grantForVisitor(target, new URLSearchParams(url.hash.split('?')[1]).get('e')!)).toBeTruthy();
+  expect(url.href).not.toContain(grant.managerSecret);
+  expect(linkShareUrl({ ...record, edit: undefined, editableByLink: false })).not.toContain('&e=');
 });
