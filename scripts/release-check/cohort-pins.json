@@ -1,8 +1,15 @@
 {
   "schema": 1,
-  "source": "4d2aa67739a7730f81bb1640b4a141311610c265",
-  "sourceTag": "hashtree-ts-runtime-v0.5.54",
-  "reviewedPinMapSHA256": "55375833a85330d5ad332c67261ddd58861cbdbc4b1f19fe8ebcc0206d67ccc9",
+  "source": "93e1549efd94668f994597e792258e22125e3cb2",
+  "sourceTag": "hashtree-ts-runtime-v0.5.55",
+  "reviewedPinMapSHA256": "c2e1708255e1544d1320929cd2eb3f5e2e4f588f47d100c7902aad3b46e264f6",
+  "retainedPins": {
+    "reviewedPinMapSHA256": "55375833a85330d5ad332c67261ddd58861cbdbc4b1f19fe8ebcc0206d67ccc9",
+    "packages": [
+      "@fips/tcp",
+      "nostr-social-graph"
+    ]
+  },
   "packages": {
     "@hashtree/core": {
       "version": "0.4.3",

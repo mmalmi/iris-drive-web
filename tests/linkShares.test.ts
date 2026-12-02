@@ -221,7 +221,7 @@ it('sends an edit grant only to account devices, with folder roles taking priori
   const grant = createEditGrant(owner, target);
   let folder = createSharedFolder({ signerSecretKey: owner, ownerProfileId: ME, ownerDevices: [{ pubkey }], sourcePath: 'Trip', displayName: 'Trip', createdAt: 100 });
   folder = addShareRecipients(folder, owner, [{ profile_id: GUEST, app_pubkey: readerKey, role: 'reader', display_name: 'Guest' }], 110);
-  const record = link({ path: 'Trip/Draft.irisdoc', npub: target.npub, tree: target.tree, edit: { ...grant, name: target.name, denied: [], policyTime: 112 }, editableByLink: true });
+  const record = link({ path: 'Trip/Draft.irisdoc', npub: target.npub, tree: target.tree, edit: { ...grant, name: target.name, policyTime: 112 }, editableByLink: true });
   const readerRecord = shared('Trip', { share_id: folder.share_id, local_profile_id: GUEST, folder });
   const ownerRecord = { ...readerRecord, local_profile_id: ME };
   expect(folderRestrictedEditors(record, [ownerRecord])).toEqual([readerKey]);

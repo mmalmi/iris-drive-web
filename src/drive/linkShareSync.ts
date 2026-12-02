@@ -201,6 +201,7 @@ export async function setLinkAccess(subject: LinkSubject, mode: LinkAccess | 'of
   if (mode === 'edit' && content.file) throw new Error('Choose a document to share for editing');
   const draft: LinkShare = {
     ...item,
+    ...(current?.blockedEditors?.length && { blockedEditors: current.blockedEditors }),
     ...(content.file ? { file: true } : {}),
     npub: me.npub,
     tree: mine?.tree ?? linkTreeName(subject, me.npub, records, name),
@@ -212,7 +213,7 @@ export async function setLinkAccess(subject: LinkSubject, mode: LinkAccess | 'of
   if (current?.edit) queueEditPolicy(current, false);
   if (mode === 'edit') {
     const docName = subject.path.at(-1)!;
-    record.edit = { ...createEditGrant(me.secretKey, { npub: record.npub, tree: record.tree, name: docName }), name: docName, denied: [], folderDenied: folderRestrictedEditors(record, get(acceptedShares)), policyTime: Math.floor(Date.now() / 1000) };
+    record.edit = { ...createEditGrant(me.secretKey, { npub: record.npub, tree: record.tree, name: docName }), name: docName, folderDenied: folderRestrictedEditors(record, get(acceptedShares)), policyTime: Math.floor(Date.now() / 1000) };
     record.editableByLink = true;
     queueEditPolicy(record, true, record.edit.policyTime);
   }
@@ -245,7 +246,7 @@ function queueEditPolicy(record: LinkShare, enabled: boolean, at?: number): void
   const room = editRoomOf(record);
   if (!room || !record.edit) throw new Error('Invalid document edit permission');
   const denied = folderRestrictedEditors(record, get(acceptedShares));
-  const event = policyEvent(room, record.key, record.edit.managerSecret, { enabled, denied: denied.map(key => editorPolicyId(room, key)) },
+  const event = policyEvent(room, record.key, record.edit.managerSecret, { enabled, denied: denied.map(key => editorPolicyId(room, key)), blocked: record.blockedEditors?.map(key => editorPolicyId(room, key)) },
     at ?? Math.max(Math.floor(Date.now() / 1000), record.edit.policyTime + 1));
   queuePolicyEvent(event);
 }
@@ -261,10 +262,10 @@ export async function setLinkEditorAllowed(selected: LinkShare, key: string, all
   const current = get(linkShares).find(r => r.profile === me?.profile && r.tree === selected.tree && r.npub === selected.npub);
   if (!me || !current?.edit || current.edit.secret !== selected.edit?.secret || !/^[0-9a-f]{64}$/.test(key)
     || !canSetLinkAccess(linkSource(current, get(acceptedShares)), me.profile, me.pubkey, get(acceptedShares))) throw new Error('You cannot change this permission');
-  const denied = new Set(current.edit.denied);
+  const denied = new Set(current.blockedEditors);
   if (allowed) denied.delete(key); else denied.add(key);
   const policyTime = Math.max(Math.floor(Date.now() / 1000), current.edit.policyTime + 1);
-  const record = { ...current, at: Math.max(Date.now(), current.at + 1), edit: { ...current.edit, denied: [...denied].sort(), policyTime } };
+  const record = { ...current, at: Math.max(Date.now(), current.at + 1), blockedEditors: [...denied].sort(), edit: { ...current.edit, policyTime } };
   const room = editRoomOf(current);
   if (!room) throw new Error('Invalid document edit permission');
   queuePolicyEvent(editorDecision(room, record.key, current.edit.managerSecret, key, allowed, policyTime));

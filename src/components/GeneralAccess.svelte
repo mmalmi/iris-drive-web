@@ -40,7 +40,7 @@
   type Mode = LinkAccess | 'edit' | 'off';
   let access = $derived<Mode>(own?.access === 'link' && (own.edit || own.editableByLink) ? 'edit' : own?.access ?? 'off');
   let room = $derived(own?.edit ? editRoomOf(own) : null);
-  let editors = $derived(room ? [...new Set([...($editLinkEditors[room.topic] ?? []), ...(own?.edit?.denied ?? [])])].sort() : []);
+  let editors = $derived(room ? [...new Set([...($editLinkEditors[room.topic] ?? []), ...(own?.blockedEditors ?? [])])].sort() : []);
   let restricted = $derived(own?.edit ? folderRestrictedEditors(own, $acceptedShares) : []);
   // Another account's link to a shared folder is theirs to change.
   let canChange = $derived(
@@ -171,7 +171,7 @@
           <label class="flex items-center justify-between gap-2 pt-2 text-sm">
             <span title={key}>Editor {key.slice(0, 8)}</span>
             <select class="pick" aria-label={'Permission for editor ' + key.slice(0, 8)}
-              value={restricted.includes(key) || own?.edit?.denied.includes(key) ? 'view' : 'edit'}
+              value={restricted.includes(key) || own?.blockedEditors.includes(key) ? 'view' : 'edit'}
               disabled={busy || restricted.includes(key)} onchange={event => void changeEditor(key, event)}>
               <option value="edit">Can edit</option>
               <option value="view">Can view</option>

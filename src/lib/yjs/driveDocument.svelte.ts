@@ -19,10 +19,9 @@ import { acceptedShares } from '../../drive/shareLibrary';
 import { sharePeopleTarget } from '../../drive/sharePeople';
 import { activeNostrIdentityRootScope } from '../../drive/profileRoute';
 import { itemAccess, type ItemAccess } from '../../drive/itemAccess';
-import { editRoomOf, folderRestrictedEditors, linkShareOf, linkShares, linkSubjectAt } from '../../drive/linkShares';
-import { isTreeLinkKey } from '../treeLinkKey';
-import { grantForVisitor } from '../../drive/documentEditLink';
-import { EditLinkChannel, type LinkContribution } from './editLinkChannel';
+import { linkShares } from '../../drive/linkShares';
+import { watchDocumentEditLink } from './watchDocumentEditLink';
+import type { EditLinkChannel, LinkContribution } from './editLinkChannel';
 import { nostrStore, saveOwnTreeRoot } from '../../nostr';
 import { accountsStore } from '../../accounts';
 import type { NostrState } from '../../nostr/store';
@@ -342,40 +341,16 @@ export class DriveDocument {
   }
 
   #watchEditLink(): void {
-    const route = this.#route.current;
-    if (this.kind.kind !== 'document' || route.isPermalink || !route.npub || !route.treeName) return;
-    const target = { scope: route.npub, path: [...route.path] };
-    const visitor = !this.#opened && route.path.length === 1 && route.params.has('e')
-      ? grantForVisitor({ npub: route.npub, tree: route.treeName, name: this.dirName }, route.params.get('e') ?? '') : null;
-    const accountAtOpen = nostrStore.getState().pubkey;
-    let active = '';
-    this.#stopEditLink = derived([linkShares, acceptedShares, nostrStore], ([$links, $shares, $nostr]) => {
-      const profile = activeNostrIdentityRootScope($nostr);
-      const subject = this.#opened && linkSubjectAt(target, profile, $shares);
-      const record = subject ? linkShareOf(subject.path, profile, $links, subject.share) : null;
-      const room = visitor ?? (record?.edit ? editRoomOf(record) : null);
-      const readKey = visitor ? route.params.get('k') : record?.key;
-      return { room, record, readKey, sameAccount: $nostr.pubkey === accountAtOpen };
-    }).subscribe(({ room, record, readKey, sameAccount }) => {
-      const id = room && readKey && sameAccount ? room.topic : '';
-      if (active === id) return;
-      this.#editChannel?.destroy();
-      this.#editChannel = undefined;
-      active = id;
-      if (!id || !room || !isTreeLinkKey(readKey)) return;
-      this.#editChannel = new EditLinkChannel({
-        room, readKey, visitor: !!visitor,
-        allows: editor => {
-          if ((!visitor && this.#destroyed) || nostrStore.getState().pubkey !== accountAtOpen || this.gone) return false;
-          if (visitor) return true;
-          const current = get(linkShares).find(item => item.profile === record?.profile && item.npub === record?.npub && item.tree === record?.tree);
-          return !!current?.edit && current.access === 'link' && current.edit.secret === room.secret &&
-            !current.edit.denied.includes(editor) && !folderRestrictedEditors(current, get(acceptedShares)).includes(editor) && this.#canWriteOpened();
-        },
-        onPermission: write => { this.#linkCanEdit = !!visitor && write; },
-        onSave: state => { if (visitor && !this.#destroyed) this.saveStatus = state === 'saved' && this.#pendingLinkEdits.length ? 'unsaved' : state; },
-        onContribution: change => this.#applyLinkContribution(change, () => active === id && !!this.#editChannel?.accepts(change.editor)),
-      });
+    if (this.kind.kind !== 'document') return;
+    this.#stopEditLink = watchDocumentEditLink(this.#route.current, !!this.#opened, {
+      setChannel: channel => { this.#editChannel = channel; },
+      ownerCanWrite: () => !this.#destroyed && this.#canWriteOpened(),
+      present: () => !this.gone,
+      onPermission: write => { this.#linkCanEdit = write; },
+      onSave: state => {
+        if (!this.#destroyed) this.saveStatus = state === 'saved' && this.#pendingLinkEdits.length ? 'unsaved' : state;
+      },
+      contribute: (change, allowed) => this.#applyLinkContribution(change, allowed),
     });
   }
 
@@ -748,6 +723,7 @@ export class DriveDocument {
    * one. Resolves false when something beside it already has that name.
    */
   async rename(title: string): Promise<boolean> {
+    if (!this.canManage) return false;
     const name = documentFolderName(title, this.kind.kind);
     if (!title.trim() || name === this.dirName) return true;
     await this.saveNow();
@@ -775,6 +751,7 @@ export class DriveDocument {
 
   /** Removes the document from the Drive, with Undo, and returns to its folder. */
   async delete(): Promise<void> {
+    if (!this.canManage) throw new Error('You cannot delete this document');
     const location = window.location.hash;
     await this.saveNow();
     if (this.#destroyed || window.location.hash !== location) return;

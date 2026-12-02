@@ -50,8 +50,10 @@ export interface LinkShare {
   key: string;
   access: LinkAccess | 'off';
   /** Only account devices receive these keys. Other members learn the mode alone. */
-  edit?: EditGrant & { name: string; denied: string[]; folderDenied?: string[]; policyTime: number };
+  edit?: EditGrant & { name: string; folderDenied?: string[]; policyTime: number };
   editableByLink?: boolean;
+  /** Owner overrides persist when this document gets a new edit link. */
+  blockedEditors?: string[];
   /** When this was decided, in milliseconds: the latest decision about a tree wins. */
   at: number;
 }
@@ -85,10 +87,11 @@ function isLinkShare(value: unknown): value is LinkShare {
     && typeof item.key === 'string' && /^[0-9a-f]*$/.test(item.key)
     && (item.access === 'link' || item.access === 'public' || item.access === 'off')
     && (item.access !== 'link' || item.key !== '' || item.share !== undefined)
+    && (item.blockedEditors === undefined || (Array.isArray(item.blockedEditors) && item.blockedEditors.every(key => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key))))
     && (item.edit === undefined || (item.access === 'link' && item.edit !== null && typeof item.edit.name === 'string'
       && /^[a-f0-9]{64}$/.test(item.edit.secret) && /^[a-f0-9]{64}$/.test(item.edit.managerSecret)
       && /^[a-f0-9]{128}$/.test(item.edit.signature) && Number.isSafeInteger(item.edit.policyTime)
-      && Array.isArray(item.edit.denied) && item.edit.denied.every(key => /^[a-f0-9]{64}$/.test(key))))
+      && (item.edit.folderDenied === undefined || Array.isArray(item.edit.folderDenied))))
     && typeof item.at === 'number' && Number.isFinite(item.at);
 }
 
@@ -299,7 +302,11 @@ export function buildShareLinkNotes(
   devicePubkeys: string[],
   createdAt: number,
 ): Event[] {
-  const told: LinkShare = { ...record, edit: undefined, editableByLink: record.edit ? true : undefined, share: source.share, path: source.inner.join('/'), key: '' };
+  const told: LinkShare = {
+    npub: record.npub, tree: record.tree, profile: record.profile, access: record.access, at: record.at,
+    ...(record.file && { file: true }), ...(record.edit && { editableByLink: true }),
+    share: source.share, path: source.inner.join('/'), key: '',
+  };
   return buildDeviceNotes(signerSecretKey, SHARE_LINK_LABEL, [source.share, record.npub, record.tree], told, devicePubkeys, createdAt);
 }
 
@@ -319,7 +326,7 @@ export function readShareLinkNote(
   if (!share || !sharedFolderAppKeyCanAdmin(share.folder, projectSharedFolderKeys(share.folder), event.pubkey)) return null;
   const signerProfile = share.folder.access?.devices?.[event.pubkey]?.profile_id;
   if (!signerProfile || record.profile !== signerProfile || record.profile === profile) return null;
-  return { ...record, key: '', edit: undefined };
+  return { ...record, key: '', edit: undefined, blockedEditors: undefined };
 }
 
 /** Verify the original document grant even on the account that made it. */

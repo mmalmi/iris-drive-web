@@ -130,7 +130,8 @@ export class EditLinkChannel {
 
   private permitted(editor: string): boolean {
     const subject = editorPolicyId(this.options.room, editor);
-    return this.decisions.get(subject)?.allow !== false && !this.stopped && (this.history || (this.options.visitor && !navigator.onLine)) && !!this.policy?.enabled && !this.policy.denied.includes(subject) && this.options.allows(editor);
+    const allowed = this.decisions.get(subject)?.allow ?? !this.policy?.blocked?.includes(subject);
+    return allowed && !this.stopped && (this.history || (this.options.visitor && !navigator.onLine)) && !!this.policy?.enabled && !this.policy.denied.includes(subject) && this.options.allows(editor);
   }
 
   accepts(editor: string): boolean { return this.permitted(editor); }

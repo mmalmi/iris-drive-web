@@ -10,7 +10,7 @@ const KEY = /^[0-9a-f]{64}$/;
 export interface EditTarget { npub: string; tree: string; name: string }
 export interface EditGrant { secret: string; managerSecret: string; signature: string }
 export interface EditRoom { topic: string; secret: string; invite: string; manager: string }
-export interface EditPolicy { enabled: boolean; denied: string[] }
+export interface EditPolicy { enabled: boolean; denied: string[]; blocked?: string[] }
 export interface EncryptedFile { hash: string; key: string }
 export interface WriterHead { editor: string; root: EncryptedFile; signed: Event }
 type Credential = Pick<EditRoom, 'topic' | 'invite' | 'manager'>;
@@ -113,7 +113,8 @@ export function readPolicy(room: Credential, readKey: string, event: Event): Edi
     if (!signedFor(event, 'policy', closed ? room.topic + '/closed' : room.topic)) return null;
     const p = JSON.parse(nip44.v2.decrypt(event.content, sealKey(room, readKey)));
     if (p.enabled !== !closed || typeof p.enabled !== 'boolean' || !Array.isArray(p.denied) || !p.denied.every((key: unknown) => typeof key === 'string' && KEY.test(key))) return null;
-    return { enabled: p.enabled, denied: p.denied };
+    if (p.blocked !== undefined && (!Array.isArray(p.blocked) || !p.blocked.every((k: unknown) => typeof k === 'string' && KEY.test(k)))) return null;
+    return { enabled: p.enabled, denied: p.denied, ...(p.blocked && { blocked: p.blocked }) };
   } catch { return null; }
 }
 
