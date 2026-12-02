@@ -110,14 +110,29 @@ export class EditLinkChannel {
     } catch { /* A fresh signed policy is required. */ }
     const policy = nostr.subscribe(editFilter(options.room, 'policy'), { closeAfterHistory: false });
     policy.on('event', takePolicy);
-    this.stops.push(readDocumentEditPermissions(options.room, options.readKey, events => {
-      for (const event of events) takePolicy(event);
-      this.history = true;
-      this.offlineHistory = true;
-      try { localStorage.setItem(policyKey + '.checked', '1'); } catch { /* For this visit only. */ }
+    let stopRead: (() => void) | undefined;
+    const refresh = () => {
+      stopRead?.();
+      this.history = false;
       options.onPermission(this.canWrite);
-      this.retry();
-    }));
+      if (!navigator.onLine) return;
+      stopRead = readDocumentEditPermissions(options.room, options.readKey, events => {
+        for (const event of events) takePolicy(event);
+        this.history = true;
+        this.offlineHistory = true;
+        try { localStorage.setItem(policyKey + '.checked', '1'); } catch { /* For this visit only. */ }
+        options.onPermission(this.canWrite);
+        this.retry();
+      });
+    };
+    refresh();
+    window.addEventListener('offline', refresh);
+    window.addEventListener('online', refresh);
+    this.stops.push(() => {
+      stopRead?.();
+      window.removeEventListener('offline', refresh);
+      window.removeEventListener('online', refresh);
+    });
     const stream = nostr.subscribe(editFilter(options.room, 'stream'), { closeAfterHistory: false });
     stream.on('event', event => {
       if (!newer(event, this.heads.get(event.pubkey))) return;
@@ -136,7 +151,6 @@ export class EditLinkChannel {
       } catch { /* Ignore incomplete local records. */ }
     }
     this.applyHeads();
-    window.addEventListener('online', this.retry);
   }
 
   private permitted(editor: string): boolean {
@@ -267,7 +281,6 @@ export class EditLinkChannel {
     this.stopped = true;
     clearTimeout(this.timer);
     for (const stop of this.stops) stop();
-    window.removeEventListener('online', this.retry);
     this.options.onPermission(false);
   }
 }

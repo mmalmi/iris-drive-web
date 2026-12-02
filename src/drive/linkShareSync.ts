@@ -194,11 +194,12 @@ export async function setLinkAccess(subject: LinkSubject, mode: LinkAccess | 'of
   if (mode === 'edit' && current?.edit && current.access === 'link') return current;
   if (access === 'off') {
     if (!current || current.access === 'off') return current;
-    if (current.edit) queueEditPolicy(current, false);
+    const retired = current.edit && queueEditPolicy(current, false);
     const record: LinkShare = { ...current, edit: undefined, editableByLink: false, access: 'off', at: Math.max(Date.now(), current.at + 1) };
     linkShares.update((items) => mergeLinkShares(items, [record]));
     if (record.npub === me.npub) await unpublish(record);
     tell(record);
+    if (retired) await confirmRestriction(retired);
     return record;
   }
   // A link this device made before comes back the same; another device's link stays that device's to keep current.
@@ -219,7 +220,7 @@ export async function setLinkAccess(subject: LinkSubject, mode: LinkAccess | 'of
     tree: mine?.tree ?? linkTreeName(subject, me.npub, records, name),
     key: access === 'link' ? (mine?.key ?? '') : '',
     access,
-    at: Date.now(),
+    at: Math.max(Date.now(), (current?.at ?? 0) + 1),
   };
   if (mode === 'edit') {
     // The first guest must be able to open the document after the owner has left.
@@ -229,7 +230,7 @@ export async function setLinkAccess(subject: LinkSubject, mode: LinkAccess | 'of
   }
   const record: LinkShare = { ...draft, key: await publish(draft, content.cid, mode === 'edit') };
   ensureCurrent();
-  if (current?.edit) queueEditPolicy(current, false);
+  const retired = current?.edit && queueEditPolicy(current, false);
   if (mode === 'edit') {
     if (!isTreeLinkKey(record.key)) throw new Error('The document link is not ready yet');
     const docName = subject.path.at(-1)!;
@@ -240,7 +241,13 @@ export async function setLinkAccess(subject: LinkSubject, mode: LinkAccess | 'of
   }
   linkShares.update((items) => mergeLinkShares(items, [record]));
   tell(record);
+  if (retired) await confirmRestriction(retired);
   return record;
+}
+
+async function confirmRestriction(confirmation: Promise<void>): Promise<void> {
+  try { await confirmation; }
+  catch { throw new Error('Permission changed on this device. Keep Drive open while it syncs.'); }
 }
 
 const POLICY_OUTBOX = 'iris-drive.doc-edit.policy-pending.';
@@ -292,9 +299,10 @@ export async function setLinkEditorAllowed(selected: LinkShare, key: string, all
   const record = { ...current, at: Math.max(Date.now(), current.at + 1), blockedEditors: [...denied].sort(), edit: { ...current.edit, policyTime } };
   const room = editRoomOf(current);
   if (!room) throw new Error('Invalid document edit permission');
-  queuePolicyEvent(editorDecision(room, record.key, current.edit.managerSecret, key, allowed, policyTime));
+  const confirmed = queuePolicyEvent(editorDecision(room, record.key, current.edit.managerSecret, key, allowed, policyTime));
   linkShares.update(items => mergeLinkShares(items, [record]));
   tell(record);
+  await confirmRestriction(confirmed);
 }
 
 /** Enough to undo this deletion's permission change. The key stays in the account's link store. */

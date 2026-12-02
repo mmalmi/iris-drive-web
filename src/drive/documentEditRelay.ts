@@ -38,13 +38,17 @@ export function readDocumentEditPermissions(room: EditRoom, readKey: string, rec
         signal: controller.signal, deadline: Date.now() + 5000,
       });
       const events = report.events as Event[];
-      if (controller.signal.aborted || !report.complete || !events.some(event => readPolicy(room, readKey, event))) return false;
-      receive(events);
-      return true;
+      return { complete: report.complete && events.some(event => readPolicy(room, readKey, event)), events };
     });
     void Promise.allSettled(requests).then(results => {
       pending = false;
-      if (results.some(result => result.status === 'fulfilled' && result.value)) poll.stop();
+      if (controller.signal.aborted) return;
+      const answers = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+      if (answers.some(answer => answer.complete)) {
+        // Apply restrictions seen on any available relay before allowing queued edits to leave.
+        receive(answers.flatMap(answer => answer.events));
+        poll.stop();
+      }
     });
   }, { minMs: 2000, maxMs: 30_000 });
   poll.now();

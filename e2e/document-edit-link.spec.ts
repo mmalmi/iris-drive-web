@@ -64,7 +64,19 @@ test.describe('document edit links', () => {
       await page.getByTestId('document-share').click();
       await page.getByText('Link editors (2)', { exact: true }).click();
       const memberKey = await member.evaluate(() => (window as Window & { __nostrStore?: { getState(): { pubkey: string } } }).__nostrStore!.getState().pubkey);
-      await page.getByRole('combobox', { name: 'Permission for editor ' + memberKey.slice(0, 8) }).selectOption('view');
+      const pendingHeads = () => member.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('iris-drive.doc-edit.') && key.includes('.pending.')).length);
+      await expect.poll(pendingHeads).toBe(0);
+      await memberContext.setOffline(true);
+      await member.waitForFunction(() => !navigator.onLine);
+      // The private draft survives locally. Reconnecting must check the
+      // owner's current decision before sending it.
+      await typeInDocument(member, ' Offline draft.');
+      await expect.poll(pendingHeads).toBeGreaterThan(0);
+      const memberPermission = page.getByRole('combobox', { name: 'Permission for editor ' + memberKey.slice(0, 8) });
+      await memberPermission.selectOption('view');
+      await expect(mode).toBeEnabled({ timeout: 45_000 });
+      await expect(accessError).toHaveCount(0);
+      await memberContext.setOffline(false);
       await expect(documentBody(member)).toHaveAttribute('contenteditable', 'false', { timeout: 45_000 });
       await expect(documentBody(guest)).toHaveAttribute('contenteditable', 'true');
       await mode.selectOption('link');
@@ -77,6 +89,7 @@ test.describe('document edit links', () => {
       await page.reload();
       await expect(documentBody(page)).toContainText('Mint.', { timeout: 60_000 });
       await expect(documentBody(page)).toContainText('Sage.');
+      await expect(documentBody(page)).not.toContainText('Offline draft.');
     } finally {
       await page.context().setOffline(false);
       await Promise.all([guestContext.close(), memberContext.close()]);
