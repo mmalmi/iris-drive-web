@@ -12,6 +12,7 @@ import { nostr, nostrStore } from '../nostr';
 import { getCurrentNostrIdentitySession, getSecretKey } from '../nostr/auth';
 import { getRefResolver } from '../refResolver';
 import { publishEvent } from '../lib/nostrPublish';
+import { isTreeLinkKey } from '../lib/treeLinkKey';
 import { isDocumentFolderName } from '../lib/documentNames';
 import { getTree } from '../store';
 import { getTreeRootSync, subscribeToTreeRoot } from '../stores/treeRoot';
@@ -95,14 +96,14 @@ async function publishedContent(record: Pick<LinkShare, 'profile' | 'path' | 'sh
 
 const published = new Map<string, string>();
 
-async function publish(record: LinkShare, cid: CID): Promise<string> {
+async function publish(record: LinkShare, cid: CID, copyStored = false): Promise<string> {
   const result = await getRefResolver().publish?.(`${record.npub}/${record.tree}`, cid, {
     visibility: record.access === 'public' ? 'public' : 'link-visible',
     linkKey: record.access === 'link' && record.key ? fromHex(record.key) : undefined,
   });
   if (!result?.success) throw new Error('Could not publish the link');
   published.set(record.tree, `${record.access}:${toHex(cid.hash)}`);
-  void getWorkerAdapter()?.pushToBlossom(cid.hash, cid.key, record.tree).catch(() => undefined);
+  if (!copyStored) void getWorkerAdapter()?.pushToBlossom(cid.hash, cid.key, record.tree).catch(() => undefined);
   return record.access === 'link' ? (record.key || (result.linkKey ? toHex(result.linkKey) : '')) : '';
 }
 
@@ -159,7 +160,7 @@ function tellMembers(record: LinkShare, me: Account): void {
 
 function tell(record: LinkShare): void {
   const me = account();
-  if (!me) return;
+  if (!me || record.profile !== me.profile) return;
   const others = [...me.devices].filter((pubkey) => pubkey !== me.pubkey);
   if (others.length > 0) send(buildLinkShareNotes(me.secretKey, record, others, Math.floor(Date.now() / 1000)));
   tellMembers(record, me);
@@ -176,6 +177,15 @@ export async function setLinkAccess(subject: LinkSubject, mode: LinkAccess | 'of
   const records = get(linkShares);
   // Another account's admin keeps their own link to a shared folder; this account changes its own.
   const current = linkShareOf(subject.path, me.profile, records.filter((record) => record.profile === me.profile), subject.share);
+  const ensureCurrent = () => {
+    const active = account();
+    const shares = get(acceptedShares);
+    const latest = linkShareOf(subject.path, me.profile, get(linkShares).filter(record => record.profile === me.profile), subject.share);
+    if (!active || active.profile !== me.profile || active.pubkey !== me.pubkey || latest !== current ||
+        !canSetLinkAccess(linkSource({ profile: me.profile, path: subject.path.join('/'), share: subject.share }, shares), me.profile, me.pubkey, shares)) {
+      throw new Error('Access changed while sharing. Reopen Share to see the current permission.');
+    }
+  };
   const access = mode === 'edit' ? 'link' : mode;
   const target = linkSource({ profile: me.profile, path: subject.path.join('/'), share: subject.share }, get(acceptedShares));
   if (!canSetLinkAccess(target, me.profile, me.pubkey, get(acceptedShares))) throw new Error('You cannot change this link');
@@ -198,6 +208,7 @@ export async function setLinkAccess(subject: LinkSubject, mode: LinkAccess | 'of
     const inShare = linkSource(item, get(acceptedShares)).scope !== me.profile;
     throw new Error(inShare ? 'This is not in the shared folder any more' : 'This is not in My Drive any more');
   }
+  ensureCurrent();
   if (mode === 'edit' && content.file) throw new Error('Choose a document to share for editing');
   const draft: LinkShare = {
     ...item,
@@ -209,13 +220,22 @@ export async function setLinkAccess(subject: LinkSubject, mode: LinkAccess | 'of
     access,
     at: Date.now(),
   };
-  const record: LinkShare = { ...draft, key: await publish(draft, content.cid) };
+  if (mode === 'edit') {
+    // The first guest must be able to open the document after the owner has left.
+    const copy = await getWorkerAdapter()?.pushToBlossom(content.cid.hash, content.cid.key, draft.tree);
+    if (!copy || copy.failed || !(copy.pushed || copy.skipped)) throw new Error('The document has not finished uploading. Try sharing again when connected.');
+    ensureCurrent();
+  }
+  const record: LinkShare = { ...draft, key: await publish(draft, content.cid, mode === 'edit') };
+  ensureCurrent();
   if (current?.edit) queueEditPolicy(current, false);
   if (mode === 'edit') {
+    if (!isTreeLinkKey(record.key)) throw new Error('The document link is not ready yet');
     const docName = subject.path.at(-1)!;
     record.edit = { ...createEditGrant(me.secretKey, { npub: record.npub, tree: record.tree, name: docName }), name: docName, folderDenied: folderRestrictedEditors(record, get(acceptedShares)), policyTime: Math.floor(Date.now() / 1000) };
     record.editableByLink = true;
-    queueEditPolicy(record, true, record.edit.policyTime);
+    await queueEditPolicy(record, true, record.edit.policyTime);
+    ensureCurrent();
   }
   linkShares.update((items) => mergeLinkShares(items, [record]));
   tell(record);
@@ -242,19 +262,23 @@ async function sendPolicy(key: string): Promise<void> {
 }
 
 /** Keep the signed decision until a relay accepts it, including when a deletion removes the local grant. */
-function queueEditPolicy(record: LinkShare, enabled: boolean, at?: number): void {
+function queueEditPolicy(record: LinkShare, enabled: boolean, at?: number): Promise<void> {
   const room = editRoomOf(record);
   if (!room || !record.edit) throw new Error('Invalid document edit permission');
   const denied = folderRestrictedEditors(record, get(acceptedShares));
   const event = policyEvent(room, record.key, record.edit.managerSecret, { enabled, denied: denied.map(key => editorPolicyId(room, key)), blocked: record.blockedEditors?.map(key => editorPolicyId(room, key)) },
     at ?? Math.max(Math.floor(Date.now() / 1000), record.edit.policyTime + 1));
-  queuePolicyEvent(event);
+  return queuePolicyEvent(event);
 }
 
-function queuePolicyEvent(event: Event): void {
+function queuePolicyEvent(event: Event): Promise<void> {
   const key = POLICY_OUTBOX + event.tags[0]![1];
   localStorage.setItem(key, JSON.stringify(event));
-  void sendPolicy(key).catch(() => { /* The watcher retries the signed decision. */ });
+  const confirmed = sendPolicy(key);
+  // Restriction and deletion are effective locally immediately. The signed decision
+  // remains queued across restarts. A brand new edit link additionally awaits confirmation.
+  void confirmed.catch(() => {});
+  return confirmed;
 }
 
 export async function setLinkEditorAllowed(selected: LinkShare, key: string, allowed: boolean): Promise<void> {
@@ -379,7 +403,7 @@ export function watchLinkShares(): () => void {
       }
       try {
         const content = await publishedContent(record);
-        if (!content || published.get(record.tree) === `${record.access}:${toHex(content.cid.hash)}`) continue;
+        if (!content || account()?.pubkey !== me.pubkey || !get(linkShares).includes(record) || published.get(record.tree) === `${record.access}:${toHex(content.cid.hash)}`) continue;
         await publish(record, content.cid);
       } catch (error) {
         console.warn('[links] Could not publish a new version:', error);

@@ -4,6 +4,7 @@
  * Provides access to the NostrRefResolver which maps npub/treename keys
  * to merkle root hashes (refs), with subscription support for live updates.
  */
+import { isTreeLinkKey } from './lib/treeLinkKey';
 import { nip19 } from 'nostr-tools';
 import { fromHex, toHex, type RefResolver } from '@hashtree/core';
 import { HASHTREE_ROOT_KIND, createNostrRefResolver, type NostrFilter, type NostrEvent, type VisibilityCallbacks } from '@hashtree/nostr';
@@ -51,12 +52,7 @@ export function getRefResolver(): RefResolver {
     getLinkKey: (): Uint8Array | null => {
       const route = parseRoute();
       const k = route.params.get('k');
-      if (!k || k.length !== 64) return null;
-      try {
-        return fromHex(k);
-      } catch {
-        return null;
-      }
+      return isTreeLinkKey(k) ? fromHex(k) : null;
     },
   };
 
