@@ -21,7 +21,7 @@ import { moveEntriesInTree } from '../lib/moveEntries';
 import { setEntriesForDriveRoute, type DriveEntryWrite } from '../drive/profileDriveRouteEntry';
 import { moveRecents, putBackRecents } from '../stores/recents';
 import type { TrashItem } from '../lib/driveTrash';
-import { forgetDeletionHistory, latestDeletion, rememberDeletion } from './deletionHistory';
+import { forgetDeletionHistory, latestDeletion, rememberDeletion, type DeletedItem } from './deletionHistory';
 import { inTurn } from '../lib/driveWrites';
 import { freeName } from '../lib/driveClipboard';
 import { documentTitle, isDocumentFolderName } from '../lib/documentNames';
@@ -167,6 +167,55 @@ export async function deleteEntries(names: string[], parentPath: string[] = getC
   const scope = route.npub ?? nostrStore.getState().npub;
   const treeName = route.treeName;
   if (!account || !scope || !treeName) throw new Error('Sign in to move items to Trash');
+  const deleted = await deleteFromFolder(account, { npub: scope, treeName }, parentPath, names, albumScope
+    ? (entry) => { if (entry?.type !== LinkType.Dir) throw new Error('This folder no longer exists'); }
+    : undefined);
+  recordDeletion(account, deleted);
+}
+
+function recordDeletion(account: string, deleted: DeletedItem[]): void {
+  if (!deleted.length || account !== trashAccount()) return;
+  const one = deleted.length === 1 ? deleted[0]!.original.at(-1) : null;
+  const said = one ? `Deleted “${isDocumentFolderName(one) ? documentTitle(one) : one}”` : `Deleted ${deleted.length} items`;
+  rememberDeletion(account, deleted, said, undoLastDeletion);
+}
+
+type LocatedFile = TreeEntry & FolderLocation;
+
+/** A timeline selection can span folders. Keep one undo batch per Drive, even after a partial failure. */
+export async function deleteLocatedFiles<T extends LocatedFile>(files: T[], onRemoved: (files: T[]) => void): Promise<void> {
+  const account = trashAccount();
+  if (!account) throw new Error('Sign in to delete files');
+  const groups = new Map<string, T[]>();
+  for (const file of files) {
+    requireTrashAccess(account, file.scope);
+    const key = JSON.stringify([file.scope, ...file.path.slice(0, -1)]);
+    const group = groups.get(key);
+    if (group) group.push(file);
+    else groups.set(key, [file]);
+  }
+  const history = new Map<string, DeletedItem[]>();
+  try {
+    for (const group of groups.values()) {
+      const { scope, path } = group[0]!;
+      const expected = new Map(group.map(file => [file.name, file]));
+      const removed = await deleteFromFolder(account, { npub: scope, treeName: 'main' }, path.slice(0, -1), [...expected.keys()], (entry) => {
+        const file = entry && expected.get(entry.name);
+        if (!file || !entry || !sameEntry(file, entry)) throw new Error('The selection changed before it could be deleted');
+      });
+      const batch = history.get(scope);
+      if (batch) batch.push(...removed);
+      else history.set(scope, removed);
+      onRemoved(group);
+    }
+  } finally {
+    for (const batch of history.values()) recordDeletion(account, batch);
+  }
+}
+
+async function deleteFromFolder(account: string, route: { npub: string; treeName: string }, parentPath: string[],
+  names: string[], checkEntry?: (entry: TreeEntry | undefined) => void): Promise<DeletedItem[]> {
+  const { npub: scope, treeName } = route;
   requireTrashAccess(account, scope);
   const profile = isNostrIdentityId(account);
   const privateSync = profile ? await import('../drive/privateTrashSync') : null;
@@ -175,10 +224,10 @@ export async function deleteEntries(names: string[], parentPath: string[] = getC
     const mount = scope === account ? ownedShareAtPath(parentPath, account, get(acceptedShares)) : null;
     if (scope !== account || mount) {
       const { removeSharedFiles } = await import('../drive/sharedFileReturn');
-      await removeSharedFiles(account, mount?.record.share_id ?? scope, mount?.rest ?? parentPath, names);
+      await removeSharedFiles(account, mount?.record.share_id ?? scope, mount?.rest ?? parentPath, names, checkEntry);
       const item = names.length === 1 ? `“${names[0]}”` : 'the selected files';
       toast.info(`Removal requested for ${item}. Keep Drive connected so each owner’s device can confirm its recovery copy.`);
-      return;
+      return [];
     }
   }
   const checkSource = () => {
@@ -205,7 +254,7 @@ export async function deleteEntries(names: string[], parentPath: string[] = getC
       if (!archived) {
         for (const name of new Set(names)) {
           const entry = here.get(name);
-          if (albumScope && entry?.type !== LinkType.Dir) throw new Error('This folder no longer exists');
+          checkEntry?.(entry);
           const sync = entry && privateSync && treeName === 'main' && scope === account
             && canEncodeTrashPath([...parentPath, name]) ? 'prepared' : undefined;
           if (sync && !privateSync?.canReadPrivateTrash(account)) throw new Error('This device no longer has access to Trash');
@@ -237,21 +286,19 @@ export async function deleteEntries(names: string[], parentPath: string[] = getC
     throw error;
   }
   if (records.some(record => record.sync)) await commitTrashDeletion(records.map(row => row.id));
-  if (!records.length || account !== trashAccount()) return;
+  if (!records.length || account !== trashAccount()) return [];
   const deleted = records.map(({ id, entry }) => {
     const original = [...parentPath, entry.name];
     return { id, original, ...followInRecents(original, null, route) };
   });
   const current = parseRoute();
   const open = current.path.at(-1);
-  if (!albumScope && current.npub === route.npub && current.treeName === treeName && open
+  if (!checkEntry && current.npub === route.npub && current.treeName === treeName && open
       && records.some(({ entry }) => entry.name === open) && pathString(current.path.slice(0, -1)) === pathString(parentPath)) {
     navigate(buildRouteUrl(current.npub, current.treeName, parentPath, undefined, current.params.get('k')));
   }
 
-  const one = records.length === 1 ? records[0]!.entry.name : null;
-  const said = one ? `Deleted “${isDocumentFolderName(one) ? documentTitle(one) : one}”` : `Deleted ${records.length} items`;
-  rememberDeletion(account, deleted, said, undoLastDeletion);
+  return deleted;
 }
 
 let undoQueue = Promise.resolve();

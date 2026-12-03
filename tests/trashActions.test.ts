@@ -49,7 +49,7 @@ vi.mock('../src/lib/driveTrash', () => ({
 }));
 
 import { setDeletionHistoryOwner } from '../src/actions/deletionHistory';
-import { deleteEntries, restoreTrashItems, undoLastDeletion } from '../src/actions/entry';
+import { deleteEntries, deleteLocatedFiles, restoreTrashItems, undoLastDeletion } from '../src/actions/entry';
 
 describe('moving files to Trash and restoring them', () => {
   beforeEach(async () => {
@@ -70,6 +70,21 @@ describe('moving files to Trash and restoring them', () => {
     await expect(deleteEntries(['old.txt'])).rejects.toThrow('Could not save');
     expect(state.root).toBe(before);
     expect(state.records.size).toBe(0);
+  });
+
+  it('preserves a replacement at the selected path and lets Undo restore earlier folders', async () => {
+    const current = (await state.tree.resolvePath(state.root, ['folder', 'old.txt']))!;
+    const other = await state.tree.putFile(new Uint8Array([2]));
+    state.root = await state.tree.setEntry(state.root, [], 'new.txt', other.cid, other.size);
+    const removed = vi.fn();
+    const selected = { name: 'old.txt', path: ['folder', 'old.txt'], scope: 'one', type: current.type, cid: current.cid, size: 1 };
+    const stale = { ...selected, name: 'new.txt', path: ['new.txt'] };
+    await expect(deleteLocatedFiles([selected, stale], removed)).rejects.toThrow('selection changed');
+    expect(removed.mock.calls).toEqual([[[selected]]]);
+    expect((await state.tree.resolvePath(state.root, ['new.txt']))!.cid).toEqual(other.cid);
+    expect(undoLastDeletion()).toBe(true);
+    await vi.waitFor(() => expect(state.records.size).toBe(0));
+    expect((await state.tree.resolvePath(state.root, selected.path))!.cid).toEqual(current.cid);
   });
 
   it('checks the active account again on Restore and keeps the record for its owner', async () => {

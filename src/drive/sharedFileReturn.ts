@@ -72,6 +72,7 @@ export async function removeSharedFiles(
   scope: string,
   parent: string[],
   names: string[],
+  checkEntry?: (entry: TreeEntry) => void,
 ): Promise<void> {
   const tree = getTree();
   const { canEncodeTrashPath } = await import('./privateTrashTree');
@@ -93,6 +94,7 @@ export async function removeSharedFiles(
         if (!canEncodeTrashPath([name])) throw new Error('This file name cannot be returned on every device');
         const entry = await resolveEntry(tree, root, path);
         if (!entry) throw new Error('The selection changed before it could be removed');
+        checkEntry?.(entry);
         const claim = readFileOwner(entry, share.record.folder);
         if (!claim) {
           if (entry.type === LinkType.Dir) throw new Error(sharedDirectoryRemovalMessage(name));

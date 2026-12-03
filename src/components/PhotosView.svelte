@@ -10,11 +10,11 @@
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { LinkType } from '@hashtree/core';
-  import { deleteEntries, renameCurrentFolder, type FolderLocation } from '../actions/entry';
+  import { deleteEntries, deleteLocatedFiles, hasTrashAccess, renameCurrentFolder, type FolderLocation } from '../actions/entry';
   import { isDocumentFolderName } from '../lib/documentNames';
   import { nostrStore } from '../nostr';
   import { acceptedShares } from '../drive/shareLibrary';
-  import { linkShares } from '../drive/linkShares';
+  import { linkShares, linkTargetAt } from '../drive/linkShares';
   import { createItemAccessLookup, type ItemAccess } from '../drive/itemAccess';
   import { activeNostrIdentityRootScope, isEditableDriveRouteScope } from '../drive/profileRoute';
   import { ownedShareAtPath, sharePeopleTarget } from '../drive/sharePeople';
@@ -28,13 +28,15 @@
   import { loadPhotoDates, onPhotoDates, photoDatesKnown, readPhotoDates } from '../lib/photoDates';
   import { addToAlbum, createAlbum } from '../lib/photoAlbumWrites';
   import { freeName } from '../lib/driveClipboard';
-  import { createDriveShareLinkVariants, folderCopyHref } from '../lib/shareUrls';
+  import { createDriveShareLinkVariants, entryCopyHref, folderCopyHref } from '../lib/shareUrls';
   import { ensureMediaStreamingReady } from '../lib/mediaStreamingSetup';
   import { getTree } from '../store';
   import { getTreeRootSync, subscribeToTreeRoot } from '../stores/treeRoot';
   import { uploadFilesWithPaths } from '../stores/upload';
   import { showToast, toast } from '../stores/toast';
   import { open as openShareModal } from './Modals/ShareModal.svelte';
+  import Modal from './ui/Modal.svelte';
+  import { downloadEntriesZip, downloadFile } from '../lib/downloadEntry';
   import AccessBadge from './AccessBadge.svelte';
   import AlbumList from './AlbumList.svelte';
   import AlbumPicker from './AlbumPicker.svelte';
@@ -97,6 +99,12 @@
   const selected = new SvelteSet<string>();
   let chosen = $derived(ordered.filter((photo) => selected.has(photo.href)));
   let picking = $state(false);
+  let pendingDelete = $state.raw<Photo[]>([]);
+  let deleting = $state(false);
+  let downloading = $state(false);
+  let canDelete = $derived(!!ownScope && chosen.length > 0 && chosen.every(photo =>
+    hasTrashAccess(ownScope!, photo.scope, $nostrStore, $acceptedShares)));
+
 
   const canWrite = (scope: string) => isEditableDriveRouteScope(scope, $nostrStore, $acceptedShares);
   let albumWritable = $derived(!!albumPlace && canWrite(albumPlace.scope));
@@ -188,7 +196,8 @@
   // What was chosen on one page is let go of on another.
   $effect(() => {
     void $currentPath;
-    untrack(() => selected.clear());
+    void ownScope;
+    untrack(() => { selected.clear(); pendingDelete = []; picking = false; });
   });
 
   onMount(() => {
@@ -304,6 +313,63 @@
     }
   }
 
+  /** As a file's Share in its folder: its link, and who may open it by that link. */
+  function sharePhoto(photo: Photo) {
+    const here = `${window.location.origin}${window.location.pathname}`;
+    const [primary, secondary] = createDriveShareLinkVariants({
+      permalinkUrl: `${here}${entryCopyHref(photo)}`,
+      currentUrl: `${here}${photo.href}`,
+      routeScope: photo.scope,
+      isPermalink: false,
+    });
+    const general = linkTargetAt({
+      scope: photo.scope,
+      treeName: DRIVE_TREE_NAME,
+      path: photo.path,
+      profileId: ownProfileId,
+      records: $acceptedShares,
+    });
+    if (primary) openShareModal(primary.url, secondary?.url ?? null, null, true, general);
+  }
+
+  async function downloadChosen() {
+    if (downloading || !chosen.length) return;
+    downloading = true;
+    try {
+      if (chosen.length === 1) await downloadFile(chosen[0]!);
+      else {
+        const names = new SvelteSet<string>();
+        const entries = chosen.map(photo => {
+          const name = freeName(photo.name, names);
+          names.add(name);
+          return { ...photo, name };
+        });
+        await downloadEntriesZip(entries, `${album?.name ?? 'Photos'}.zip`);
+      }
+    } catch {
+      toast.error('Could not download the selected files');
+    } finally {
+      downloading = false;
+    }
+  }
+
+  function focusCancel(button: HTMLButtonElement) { button.focus(); }
+
+  async function deleteChosen() {
+    if (deleting || !pendingDelete.length) return;
+    deleting = true;
+    try {
+      await deleteLocatedFiles(pendingDelete, removed => {
+        for (const file of removed) selected.delete(file.href);
+      });
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : 'Could not delete the selected files');
+    } finally {
+      deleting = false;
+      pendingDelete = [];
+    }
+  }
+
   function share() {
     const place = albumPlace;
     if (!place) return;
@@ -383,7 +449,7 @@
 {/snippet}
 
 <div class="flex min-h-0 flex-1 flex-col" data-testid="photos-view">
-  {#if selected.size > 0}
+  {#if chosen.length > 0}
     <div class="flex min-h-13 shrink-0 items-center gap-1 border-b border-surface-2 bg-accent/10 px-1.5 py-2 lg:px-3 lg:py-3" data-testid="photos-selection-bar">
       <button
         type="button"
@@ -396,16 +462,22 @@
         <span class="i-lucide-x text-lg"></span>
       </button>
       <span class="min-w-0 flex-1 truncate font-medium text-text-1" data-testid="photos-selection-count">{chosen.length} selected</span>
-      <button
-        type="button"
-        class="flex h-9 shrink-0 items-center gap-2 rounded-full px-3 text-sm font-medium text-text-1 hover:bg-surface-3"
-        onclick={() => (picking = true)}
-        disabled={!ownScope}
-        data-testid="photos-add-to-album"
-      >
-        <span class="i-lucide-image-plus text-lg"></span>
-        Add to album
+      {#if chosen.length === 1}
+        <button type="button" class={action} title="Share" aria-label="Share" onclick={() => sharePhoto(chosen[0]!)}>
+          <span class="i-lucide-share text-lg"></span><span class="max-sm:hidden">Share</span>
+        </button>
+      {/if}
+      <button type="button" class={action} title="Add to album" aria-label="Add to album" onclick={() => (picking = true)} disabled={!ownScope} data-testid="photos-add-to-album">
+        <span class="i-lucide-image-plus text-lg"></span><span class="max-sm:hidden">Add to album</span>
       </button>
+      <button type="button" class={action} title="Download" aria-label="Download" onclick={downloadChosen} disabled={downloading}>
+        <span class="i-lucide-download text-lg"></span><span class="max-sm:hidden">Download</span>
+      </button>
+      {#if canDelete}
+        <button type="button" class="{action} text-danger" title="Delete" aria-label="Delete" onclick={() => (pendingDelete = chosen.slice())}>
+          <span class="i-lucide-trash-2 text-lg"></span><span class="max-sm:hidden">Delete</span>
+        </button>
+      {/if}
     </div>
   {:else if page.kind === 'album'}
     <div class="flex min-h-13 shrink-0 items-center gap-1.5 border-b border-surface-2 px-2 py-2 lg:gap-2 lg:px-4 lg:py-3" data-testid="album-header">
@@ -508,12 +580,27 @@
   />
 </div>
 
+{#if pendingDelete.length}
+  {@const heading = `Delete ${countLabel(pendingDelete)}?`}
+  <Modal open label={heading} onClose={() => { if (!deleting) pendingDelete = []; }} panelClass="mx-4 w-full max-w-sm rounded-lg bg-surface-1 p-5 shadow-lg">
+    <h2 class="text-lg font-semibold">{heading}</h2>
+    <p class="mt-2 text-sm text-text-2">Delete these files from the folders shown below? Copies in other folders stay there.</p>
+    <ul class="my-3 max-h-40 overflow-auto text-sm">{#each pendingDelete as photo (photo.href)}
+      <li class="break-words">{photo.where} / {photo.name}</li>
+    {/each}</ul>
+    <div class="flex justify-end gap-2">
+      <button type="button" class="btn-ghost" use:focusCancel disabled={deleting} onclick={() => (pendingDelete = [])}>Cancel</button>
+      <button type="button" class="btn-ghost text-danger" disabled={deleting} onclick={deleteChosen}>Delete</button>
+    </div>
+  </Modal>
+{/if}
+
 {#if edit}
   <AlbumDialog mode={edit.mode} name={edit.name} onsave={saveAlbum} onclose={() => (edit = null)} />
 {/if}
 
 {#if openIndex >= 0}
-  <PhotoViewer photos={ordered} index={openIndex} dateOf={dating} onstep={step} onclose={close} />
+  <PhotoViewer photos={ordered} index={openIndex} dateOf={dating} onshare={sharePhoto} onstep={step} onclose={close} />
 {/if}
 
 {#if picking}

@@ -1,6 +1,8 @@
 // Albums in Photos: the folders that hold photos, and photos chosen in the
 // timeline put into a new one by their content. With PHOTOS_SHOTS set it
 // saves screenshots there.
+import { readFile } from 'node:fs/promises';
+import { unzipSync } from 'fflate';
 import { expect, test, type Page } from './fixtures';
 import { createDriveProfile, prepareFreshSession } from './documents.helpers';
 import { createAndEnterFolder, fileRow, uploadIntoFolder } from './test-utils';
@@ -19,6 +21,56 @@ async function choose(page: Page, name: string): Promise<void> {
 
 test.describe('albums in Photos', () => {
   test.setTimeout(180_000);
+
+  test('shares, downloads, deletes and restores a selection across folders', async ({ page, relayUrl }, testInfo) => {
+    await prepareFreshSession(page, relayUrl);
+    await createDriveProfile(page, 'Photo selection');
+    const sidebar = page.getByTestId('drive-sidebar');
+    const first = jpeg('image.jpg', await picture(page, 'blue', 'green', 120, 80));
+    const second = jpeg('image.jpg', await picture(page, 'red', 'orange', 120, 80));
+    await uploadIntoFolder(page, first);
+    await createAndEnterFolder(page, 'Holiday');
+    await uploadIntoFolder(page, second);
+    await sidebar.getByRole('link', { name: 'Photos' }).click();
+    await expect(tiles(page)).toHaveCount(2);
+    await tiles(page).first().hover();
+    await page.getByRole('checkbox', { name: 'Select image.jpg' }).first().click();
+    const bar = page.getByTestId('photos-selection-bar');
+    await bar.getByRole('button', { name: 'Share' }).click();
+    await expect(page.getByTestId('share-modal')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => Object.defineProperty(window, 'showSaveFilePicker', { value: undefined }));
+    const one = page.waitForEvent('download');
+    await bar.getByRole('button', { name: 'Download' }).click();
+    const original = await one;
+    expect(new URL(original.url()).origin).toBe(new URL(page.url()).origin);
+    expect(original.url()).toMatch(/\/htree\/nhash.*download=1/);
+    expect(original.suggestedFilename()).toBe('image.jpg');
+    await tiles(page).last().click();
+    await expect(selectionCount(page)).toHaveText('2 selected');
+    await expect(bar.getByRole('button', { name: 'Share' })).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath('selected-desktop.png') });
+    const many = page.waitForEvent('download');
+    await bar.getByRole('button', { name: 'Download' }).click();
+    const zip = await many;
+    expect(zip.suggestedFilename()).toBe('Photos.zip');
+    const contents = unzipSync(await readFile((await zip.path())!));
+    expect(Object.keys(contents).sort()).toEqual(['image (2).jpg', 'image.jpg']);
+    expect(Object.values(contents).map(bytes => Buffer.from(bytes).toString('base64')).sort())
+      .toEqual([first.buffer, second.buffer].map(bytes => bytes.toString('base64')).sort());
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.screenshot({ path: testInfo.outputPath('selected-mobile.png') });
+    await bar.getByRole('button', { name: 'Delete' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Delete 2 photos?' });
+    await expect(dialog).toContainText('Holiday / image.jpg');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(selectionCount(page)).toHaveText('2 selected');
+    await bar.getByRole('button', { name: 'Delete' }).click();
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(tiles(page)).toHaveCount(0);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(tiles(page)).toHaveCount(2);
+  });
 
   test('creates, renames, deletes and restores an album from Photos', async ({ page, relayUrl }, testInfo) => {
     await prepareFreshSession(page, relayUrl);
