@@ -1,9 +1,13 @@
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  assertStepSucceeded,
   cloneValues,
   createDefaultRunner,
   createReleasePlan as createSharedReleasePlan,
+  ensureDistExists,
+  isReleaseStep,
   runReleasePlan,
   usesBuiltInWorker,
 } from '@iris/release-tools';
@@ -179,9 +183,66 @@ export function createReleasePlan(options) {
   });
 }
 
+function prereleaseWaveFor(step) {
+  const cmd = step.command.join(' ');
+  if (cmd.includes('verify-htree-cli.mjs')) return 'preflight';
+  if (step.id === 'build' || cmd === 'pnpm run check') return 'build-and-check';
+  if (
+    cmd === 'pnpm run lint'
+    || cmd.includes('smoke-files-iris-portable.mjs')
+    || cmd.includes('check-graph-bootstrap-browser.mjs')
+  ) {
+    return 'dist-and-lint';
+  }
+  return 'serial-tests';
+}
+
+async function runWaveParallel(steps, runner) {
+  if (steps.length === 0) return;
+  if (steps.length === 1) {
+    const result = await runner(steps[0]);
+    assertStepSucceeded(steps[0], result);
+    return;
+  }
+  const settled = await Promise.allSettled(
+    steps.map((step) => Promise.resolve().then(() => runner(step))),
+  );
+  for (const [index, execution] of settled.entries()) {
+    const step = steps[index];
+    if (execution.status === 'rejected') {
+      throw execution.reason;
+    }
+    assertStepSucceeded(step, execution.value);
+  }
+}
+
 export async function runRelease(options, runner = defaultRunner, hooks = {}) {
   const plan = createReleasePlan(options);
-  return runReleasePlan(options, plan, runner, hooks);
+  if (options.dryRun) {
+    return runReleasePlan(options, plan, runner, hooks);
+  }
+
+  const buildOutputExists = hooks.buildOutputExists ?? existsSync;
+  const prereleaseSteps = plan.steps.filter((step) => !isReleaseStep(step));
+  const releaseSteps = plan.steps.filter(isReleaseStep);
+
+  const preflight = prereleaseSteps.filter((step) => prereleaseWaveFor(step) === 'preflight');
+  const buildAndCheck = prereleaseSteps.filter((step) => prereleaseWaveFor(step) === 'build-and-check');
+  const distAndLint = prereleaseSteps.filter((step) => prereleaseWaveFor(step) === 'dist-and-lint');
+  const serialTests = prereleaseSteps.filter((step) => prereleaseWaveFor(step) === 'serial-tests');
+
+  await runWaveParallel(preflight, runner);
+  await runWaveParallel(buildAndCheck, runner);
+  if (buildAndCheck.some((step) => step.id === 'build')) {
+    ensureDistExists(plan.distDir, buildOutputExists);
+  }
+  await runWaveParallel(distAndLint, runner);
+  for (const step of serialTests) {
+    const result = await runner(step);
+    assertStepSucceeded(step, result);
+  }
+
+  return runReleasePlan(options, { ...plan, steps: releaseSteps }, runner, hooks);
 }
 
 export async function runAllReleases(options, runner = defaultRunner, hooks = {}) {

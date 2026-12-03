@@ -248,4 +248,52 @@ describe('release-site', () => {
     );
     expect(result.profiles.map((profile) => profile.profile.name)).toEqual(['drive']);
   });
+
+  it('runs build+check in parallel, then lint+dist checks in parallel before unit, e2e and publish', async () => {
+    let active = 0;
+    let peakWave1 = 0;
+    let peakWave2 = 0;
+    const finished = new Set<string>();
+    const order: string[] = [];
+
+    const runner = vi.fn(async (step) => {
+      const cmd = step.command.join(' ');
+      active += 1;
+      if (step.id === 'build' || cmd === 'pnpm run check') {
+        expect(finished.has('verify-htree')).toBe(true);
+        peakWave1 = Math.max(peakWave1, active);
+      } else if (
+        cmd === 'pnpm run lint'
+        || cmd.includes('smoke-files-iris-portable')
+        || cmd.includes('check-graph-bootstrap-browser')
+      ) {
+        expect(finished.has('build')).toBe(true);
+        peakWave2 = Math.max(peakWave2, active);
+      } else if (step.id === 'publish') {
+        expect(finished.has('test-4')).toBe(true);
+        expect(finished.has('test-7')).toBe(true);
+        expect(finished.has('test-8')).toBe(true);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      active -= 1;
+      finished.add(cmd.includes('verify-htree') ? 'verify-htree' : step.id);
+      order.push(step.id);
+      return {
+        status: 0,
+        stdout: step.id === 'publish' ? 'published: npub1example/drive\nnhash1ace' : '',
+        stderr: '',
+      };
+    });
+
+    await runRelease(
+      { profileName: 'drive', treeName: 'drive', skipCloudflare: true },
+      runner,
+      { buildOutputExists: () => true },
+    );
+
+    expect(order[0]).toBe('test-1');
+    expect(peakWave1).toBe(2);
+    expect(peakWave2).toBe(3);
+    expect(order.at(-1)).toBe('publish');
+  });
 });
