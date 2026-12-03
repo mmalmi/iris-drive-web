@@ -206,9 +206,9 @@ test.describe('a walk through the app', () => {
       await step('guest without account', async () => {
         await prepareFreshSession(guest, relayUrl);
         await guest.goto(`${origin}/#${link.split('#')[1]}`);
-        await guest.waitForTimeout(1500);
+        await expect(guest.getByRole('button', { name: 'Open as guest' })).toBeEnabled();
         await shot(guest, '22-join-no-account');
-        await createDriveProfile(guest, 'Guest Reader');
+        await guest.getByRole('button', { name: 'Open as guest' }).click();
         await expect(guest.getByTestId('document-content')).toBeVisible({ timeout: 90_000 });
         await shot(guest, '23-guest-document');
         await guest.goto(`${origin}/#/shared-with-me`);

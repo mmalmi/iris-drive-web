@@ -60,7 +60,7 @@ test('sharing a document and letting someone in sends no block to the file serve
   const guest = await guestContext.newPage();
   await prepareFreshSession(guest, relayUrl);
   await guest.goto(`${origin}/#${link.split('#')[1]}`);
-  await createDriveProfile(guest, 'Guest Reader');
+  await guest.getByRole('button', { name: 'Open as guest' }).click();
   await expect(guest.getByTestId('document-content').locator('.ProseMirror')).toContainText('blue kettle', { timeout: 120_000 });
   await page.waitForTimeout(5000);
 
