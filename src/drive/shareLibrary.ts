@@ -27,6 +27,8 @@ export interface AcceptedShareRecord {
   join_links?: ShareJoinLink[];
   /** The issuing device's record of member permissions supplied by guest links. */
   guest_access?: Record<string, GuestAccess>;
+  /** First authenticated roster event for each joined profile, retained across link rotation. */
+  join_roster_origins?: Record<string, string>;
 }
 
 /** A folder this profile shared itself: it stays in My Drive, not in Shared with me. */
@@ -172,6 +174,7 @@ export function upsertAcceptedShare(
     ...incoming,
     folder: keepExistingFolder ? existing.folder : incoming.folder,
     shortcuts: ownerChanged ? incoming.shortcuts : (existing?.shortcuts ?? incoming.shortcuts),
+    join_roster_origins: incoming.join_roster_origins ?? (ownerChanged ? undefined : existing?.join_roster_origins),
     guest_access: incoming.guest_access ?? (ownerChanged ? undefined : existing?.guest_access),
     ...((incoming.join_links ?? (ownerChanged ? undefined : existing?.join_links))
       ? { join_links: incoming.join_links ?? (ownerChanged ? undefined : existing?.join_links) }
@@ -260,6 +263,7 @@ function normalizeAcceptedShareRecord(value: unknown): AcceptedShareRecord | nul
     invite_payload: record.invite_payload,
     folder: record.folder,
     shortcuts: Array.isArray(record.shortcuts) ? record.shortcuts.filter(isShareShortcut) : [],
+    ...(record.join_roster_origins ? { join_roster_origins: record.join_roster_origins } : {}),
     ...(record.guest_access ? { guest_access: record.guest_access } : {}),
     ...(Array.isArray(record.join_links) ? { join_links: record.join_links } : {}),
   };

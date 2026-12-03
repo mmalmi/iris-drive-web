@@ -53,8 +53,16 @@ test.describe('sharing by link between the app and the browser', () => {
 
     await prepareFreshSession(page, relayUrl);
     await page.goto(onThisOrigin(page, link));
-    await expect(page.getByTestId('share-join-signin')).toContainText('Picnic', { timeout: 30_000 });
-    await createDriveProfile(page, 'Visitor');
+    const guestLink = await page.evaluate(async url => {
+      const { parseShareJoinLink } = await import('/src/drive/shareJoinLink.ts');
+      return Boolean(parseShareJoinLink(url).guest);
+    }, link);
+    if (guestLink) {
+      await page.getByRole('button', { name: 'Open as guest' }).click();
+    } else {
+      await expect(page.getByTestId('share-join-signin')).toContainText('Picnic', { timeout: 30_000 });
+      await createDriveProfile(page, 'Visitor');
+    }
 
     // Alice's app lets the visitor in the next time it syncs.
     await syncUntil(alice, relayUrl, () =>

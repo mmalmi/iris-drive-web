@@ -67,7 +67,7 @@ describe('security hardening regressions', () => {
       expect(() => parseShareJoinLink(token)).toThrow(/not valid/i);
     });
 
-    it('blocks role escalation and unanchored device injection in joinRequestNeedsApproval', () => {
+    it('blocks a join from claiming the owner or outranking its link', () => {
       const ownerId = '123e4567-e89b-42d3-a456-426614174201';
       const editorId = '123e4567-e89b-42d3-a456-426614174202';
       const shareId = '123e4567-e89b-42d3-a456-426614174299';
@@ -98,29 +98,9 @@ describe('security hardening regressions', () => {
         },
       };
 
-      // Reject claiming owner_profile_id
-      expect(joinRequestNeedsApproval(folder, ownerId, attackerDevice, {
-        linkRole: 'reader',
-        knownPubkeys: new Set([attackerDevice]),
-      })).toBe(false);
-
-      // Reject reader link attaching device to existing editor (role escalation)
-      expect(joinRequestNeedsApproval(folder, editorId, legitimateNewDevice, {
-        linkRole: 'reader',
-        knownPubkeys: new Set([existingDevice, legitimateNewDevice]),
-      })).toBe(false);
-
-      // Reject attacker roster that shares no known device pubkey with existing member
-      expect(joinRequestNeedsApproval(folder, editorId, attackerDevice, {
-        linkRole: 'editor',
-        knownPubkeys: new Set([attackerDevice]),
-      })).toBe(false);
-
-      // Allow legitimate second device whose roster includes existing device pubkey
-      expect(joinRequestNeedsApproval(folder, editorId, legitimateNewDevice, {
-        linkRole: 'editor',
-        knownPubkeys: new Set([existingDevice, legitimateNewDevice]),
-      })).toBe(true);
+      expect(joinRequestNeedsApproval(folder, ownerId, attackerDevice, { linkRole: 'reader' })).toBe(false);
+      expect(joinRequestNeedsApproval(folder, editorId, legitimateNewDevice, { linkRole: 'reader' })).toBe(false);
+      expect(joinRequestNeedsApproval(folder, editorId, legitimateNewDevice, { linkRole: 'editor' })).toBe(true);
     });
 
     it('partitions roster ops by causal bootstrap so a backdated fake bootstrap cannot hijack a profile', () => {

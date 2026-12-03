@@ -296,6 +296,44 @@ describe('revocable guest access', () => {
     }
   });
 
+  it('pins the original roster when a linked device is the first visitor and admits its verified sibling', () => {
+    const { record, edit } = fixture();
+    const founder = profileDevice(guestProfile);
+    const first = profileDevice(guestProfile);
+    const sibling = profileDevice(guestProfile);
+    function addition(device: ReturnType<typeof profileDevice>, parent: string, at: number) {
+      return signNostrIdentityRosterOp({
+        signerSecretKey: founder.secret, profileId: guestProfile, parents: [parent], createdAt: at,
+        op: { op: 'add_facet', facet: { pubkey: device.pubkey, purposes: ['app_key'],
+          capabilities: { can_write_roots: true, can_receive_secret_wraps: true }, added_at: at } },
+      });
+    }
+    const origin = founder.rosterOps[0];
+    const addedFirst = addition(first, origin.op_id, 10);
+    const addedSibling = addition(sibling, addedFirst.op_id, 11);
+    const rosterOps = [origin, addedFirst, addedSibling];
+    const request = (device: ReturnType<typeof profileDevice>, ops = rosterOps) => {
+      const proof = recipientEvidenceForAppKey({ appKeySecretKey: device.secret, profileId: guestProfile, rosterOps: ops, acceptedAt: 115 });
+      return shareRecipientsFromJoinRequest(edit, buildShareJoinRequest(edit, proof, 115));
+    };
+    const admitted = admitGuest(record, edit, request(first), ownerSecret, 118);
+    expect(admitted.join_roster_origins?.[guestProfile]).toBe(origin.op_id);
+    const joined = admitGuest(admitted, edit, request(sibling), ownerSecret, 120);
+    expect(sharedFolderAuthorizedWriterPubkeys(joined.folder)).toContain(sibling.pubkey);
+    expect(admitGuest(joined, edit, request(first, first.rosterOps), ownerSecret, 120)).toBe(joined);
+    const old = { ...admitted, join_roster_origins: undefined };
+    expect(admitGuest(old, edit, request(sibling), ownerSecret, 120)).toBe(old);
+    expect(admitGuest(old, edit, request(first), ownerSecret, 120).join_roster_origins).toBeUndefined();
+    const legacyFounder = { ...admitGuest(record, edit, request(founder), ownerSecret, 118), join_roster_origins: undefined };
+    const migrated = admitGuest(legacyFounder, edit, request(sibling), ownerSecret, 120);
+    expect(migrated.join_roster_origins?.[guestProfile]).toBe(origin.op_id);
+    expect(sharedFolderAuthorizedWriterPubkeys(migrated.folder)).toContain(sibling.pubkey);
+    const unrelated = profileDevice(guestProfile);
+    expect(admitGuest(joined, edit, request(unrelated, unrelated.rosterOps), ownerSecret, 122)).toBe(joined);
+    const removed = withdrawJoinLink(joined, 'editor', ownerSecret, 124);
+    expect(removed.join_roster_origins?.[guestProfile]).toBe(origin.op_id);
+  });
+
   it('keeps named and legacy grants when a link is removed and honors explicit role decisions', () => {
     const { record, join, guest } = fixture();
     const reader = addShareRecipients(record.folder, ownerSecret, [{ profile_id: guestProfile, app_pubkey: guest.pubkey, role: 'reader' }], 106);

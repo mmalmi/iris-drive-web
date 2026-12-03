@@ -1,4 +1,5 @@
 import { finalizeEvent, getPublicKey, verifyEvent, type Event } from 'nostr-tools';
+import type { AcceptedShareRecord } from './shareLibrary';
 import type {
   NostrIdentityId,
   ShareAccessSnapshot,
@@ -156,7 +157,7 @@ export function shareJoinRequestFilter(linkPubkeys: string[]) {
 export function shareRecipientsFromJoinRequest(
   link: ShareJoinLink,
   event: Event,
-): { recipients: ShareRecipient[]; profileId: NostrIdentityId; requester: string; knownPubkeys: ReadonlySet<string> } {
+): { recipients: ShareRecipient[]; profileId: NostrIdentityId; requester: string; genesisId: string; genesisSigner: string } {
   if (event.kind !== KIND_DRIVE_ROOT || event.pubkey !== shareJoinLinkPubkey(link) || !verifyEvent(event)
     || !event.tags.some(([name, value]) => name === 'l' && value === SHARE_JOIN_LABEL)) {
     throw new Error('Request was not made with this link');
@@ -181,16 +182,35 @@ export function shareRecipientsFromJoinRequest(
   }
   if (!resolved.app_pubkeys.includes(requester)) throw new Error('Requesting device is not part of the profile');
   const projection = projectNostrIdentityRoster(resolved.profile_id, evidence.roster_ops ?? []);
-  const knownPubkeys = new Set([
-    ...Object.keys(projection.active_facets),
-    ...Object.keys(projection.tombstones),
-  ]);
+  const origin = evidence.roster_ops?.find(op => op.op_id === projection.accepted_op_ids[0]);
+  if (!origin) throw new Error('The profile has no signed initial roster');
   return {
     recipients: shareRecipientsForResolvedRecipient(resolved, link.role),
     profileId: resolved.profile_id,
     requester,
-    knownPubkeys,
+    genesisId: origin.op_id,
+    genesisSigner: origin.signer_pubkey,
   };
+}
+
+/** Bind a verified join request to the original signed roster, even if each device accepts only its own key. */
+export function bindJoinRoster(record: AcceptedShareRecord, request: ReturnType<typeof shareRecipientsFromJoinRequest>): AcceptedShareRecord | null {
+  const { profileId, recipients, genesisId, genesisSigner } = request;
+  const access = record.folder.access;
+  if (!access || profileId === record.folder.owner_profile_id || profileId === record.share_id) return null;
+  const devices = access.devices ?? {};
+  if (recipients.some(({ app_pubkey }) => access.tombstones?.[app_pubkey]
+    || (devices[app_pubkey] && devices[app_pubkey]!.profile_id !== profileId))) return null;
+  const pinned = record.join_roster_origins?.[profileId];
+  if (pinned) return pinned === genesisId ? record : null;
+
+  const bound = Object.values(devices).filter(device => device.profile_id === profileId);
+  if (bound.length && !bound.some(device => device.pubkey === genesisSigner)) {
+    // Older records lack an origin. A previously bound device can use its existing rights;
+    // only an origin signed by a bound device can establish continuity for a new sibling.
+    return recipients.every(({ app_pubkey }) => devices[app_pubkey]?.profile_id === profileId) ? record : null;
+  }
+  return { ...record, join_roster_origins: { ...record.join_roster_origins, [profileId]: genesisId } };
 }
 
 /** Whether a request still needs an admin to act on it. */
@@ -198,7 +218,7 @@ export function joinRequestNeedsApproval(
   folder: SharedFolder,
   profileId: NostrIdentityId,
   requester: string,
-  options: { linkRole?: Exclude<ShareRole, 'admin'>; knownPubkeys?: ReadonlySet<string> } = {},
+  options: { linkRole?: Exclude<ShareRole, 'admin'> } = {},
 ): boolean {
   if (!folder.access) return false;
   if (profileId === folder.owner_profile_id) return false;
@@ -206,14 +226,6 @@ export function joinRequestNeedsApproval(
   if (existing?.status === 'revoked') return false;
   if (existing && options.linkRole && shareRoleRank(existing.role) > shareRoleRank(options.linkRole)) {
     return false;
-  }
-  if (existing && options.knownPubkeys) {
-    const existingDevices = Object.values(folder.access.devices ?? {})
-      .filter((device) => device.profile_id === profileId)
-      .map((device) => device.pubkey);
-    if (existingDevices.length > 0 && !existingDevices.some((pubkey) => options.knownPubkeys!.has(pubkey))) {
-      return false;
-    }
   }
   return !projectSharedFolderKeys(folder).active_facets[requester];
 }

@@ -30,6 +30,7 @@ import {
   encodeShareJoinLink,
   joinRequestNeedsApproval,
   buildShareAddedNotices,
+  bindJoinRoster,
   shareJoinLinkPubkey,
   shareJoinRequestFilter,
   shareRecipientsFromJoinRequest,
@@ -320,13 +321,15 @@ export function approveJoinRequest(event: Event): Promise<void> {
     for (const record of ownRecords(session.profileId)) {
       const link = record.join_links?.find((item) => shareJoinLinkPubkey(item) === event.pubkey);
       if (!link) continue;
-      const { recipients, profileId, requester, knownPubkeys } = shareRecipientsFromJoinRequest(link, event);
+      const request = shareRecipientsFromJoinRequest(link, event);
       if (link.guest) {
-        await saveAccessChange(record, admitGuest(record, link, { recipients, profileId, requester, knownPubkeys }, secretKey, now()));
-      } else if (joinRequestNeedsApproval(record.folder, profileId, requester, { linkRole: link.role, knownPubkeys })) {
+        await saveAccessChange(record, admitGuest(record, link, request, secretKey, now()));
+      } else if (joinRequestNeedsApproval(record.folder, request.profileId, request.requester, { linkRole: link.role })) {
+        const bound = bindJoinRoster(record, request);
+        if (!bound) return;
         await saveAccessChange(record, {
-          ...addDirectRole(record, profileId, link.role),
-          folder: addShareRecipients(record.folder, secretKey, recipients, now()),
+          ...addDirectRole(bound, request.profileId, link.role),
+          folder: addShareRecipients(record.folder, secretKey, request.recipients, now()),
         });
       }
       return;

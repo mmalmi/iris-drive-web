@@ -2,7 +2,7 @@ import type { NostrIdentityId, ShareRole } from './protocolTypes';
 import { projectSharedFolderKeys, snapshotMembers } from './protocolShareSnapshot';
 import { shareRoleRank } from './protocolShareBase';
 import { addShareRecipients, updateShareGuestRoles } from './shareAdmin';
-import { shareJoinLinkPubkey, type ShareJoinLink, type shareRecipientsFromJoinRequest } from './shareJoinLink';
+import { bindJoinRoster, shareJoinLinkPubkey, type ShareJoinLink, type shareRecipientsFromJoinRequest } from './shareJoinLink';
 import type { AcceptedShareRecord } from './shareLibrary';
 
 type LinkRole = ShareJoinLink['role'];
@@ -34,16 +34,14 @@ export function hasLinkOnlyAccess(record: AcceptedShareRecord, id: string): bool
 
 /** The request evidence has already been verified against the link kept by the issuer. */
 export function admitGuest(record: AcceptedShareRecord, link: ShareJoinLink, request: Request, key: Uint8Array, at: number): AcceptedShareRecord {
-  const { profileId, requester, knownPubkeys, recipients } = request;
+  const { profileId, requester, recipients } = request;
   const snapshot = record.folder.access;
   if (!record.join_links?.some(active => active.guest && active.role === link.role && active.key === link.key)) return record;
   if (!snapshot || profileId === record.folder.owner_profile_id || profileId === record.share_id) return record;
   const member = snapshotMembers(snapshot)[profileId];
   if (member?.status === 'revoked' || snapshot.tombstones?.[requester]) return record;
-  const devices = snapshot.devices ?? {};
-  const known = Object.values(devices).filter(device => device.profile_id === profileId);
-  if (known.length && !known.some(device => knownPubkeys.has(device.pubkey))) return record;
-  if (recipients.some(person => devices[person.app_pubkey] && devices[person.app_pubkey]!.profile_id !== profileId)) return record;
+  const bound = bindJoinRoster(record, request);
+  if (!bound) return record;
 
   const pubkey = shareJoinLinkPubkey(link);
   const saved = record.guest_access?.[profileId];
@@ -57,11 +55,11 @@ export function admitGuest(record: AcceptedShareRecord, link: ShareJoinLink, req
   const next: GuestAccess = { ...access, links: { ...access.links, [pubkey]: link.role } };
   const role = effective(next)!;
   const needsDevices = recipients.some(person => !active[person.app_pubkey] && !snapshot.tombstones?.[person.app_pubkey]);
-  if (role === before && !needsDevices && (access.links[pubkey] || (access.direct && shareRoleRank(access.direct) >= shareRoleRank(link.role)))) return record;
+  if (role === before && !needsDevices && (access.links[pubkey] || (access.direct && shareRoleRank(access.direct) >= shareRoleRank(link.role)))) return bound;
   const folder = needsDevices || role !== before
     ? addShareRecipients(record.folder, key, recipients.map(person => ({ ...person, role })), at)
     : record.folder;
-  return { ...record, folder, guest_access: { ...record.guest_access, [profileId]: next } };
+  return { ...bound, folder, guest_access: { ...record.guest_access, [profileId]: next } };
 }
 
 /** Choosing a member's role explicitly overrides the guest links issued so far. */
