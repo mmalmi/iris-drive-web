@@ -1,6 +1,7 @@
 import { treeRootRegistry } from '../TreeRootRegistry';
 import { isCurrentDriveRoot, isLatestAnnouncedRoot } from '../lib/driveRootTabs';
 import { activeShareScope } from './shareScope';
+import { refreshAcceptedShares } from './shareLibrary';
 import { toHex, type CID } from '@hashtree/core';
 import { getPublicKey, type Event } from 'nostr-tools';
 import type { NostrIdentitySession } from './deviceLink';
@@ -344,7 +345,9 @@ async function publishDriveRootNow(
     return false;
   }
 
+  if (options.onlyIfCurrent && !await options.onlyIfCurrent()) return false;
   if (share) {
+    refreshAcceptedShares();
     const current = activeShareScope(rootScopeId);
     if (!current?.canWrite || current.record.folder.access?.updated_at !== share.record.folder.access?.updated_at) {
       return false;
@@ -358,7 +361,6 @@ async function publishDriveRootNow(
       || JSON.stringify([latest.activeAppKeyPubkeys, latest.recoveryPubkeys, latest.keyEpoch])
         !== JSON.stringify([projected.activeAppKeyPubkeys, projected.recoveryPubkeys, projected.keyEpoch])) return false;
   }
-  if (options.onlyIfCurrent && !await options.onlyIfCurrent()) return false;
   const rawEvent = buildDriveRootEvent({
     deviceSecretKey: secretKey,
     rootScopeId,

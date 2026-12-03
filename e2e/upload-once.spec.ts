@@ -30,7 +30,6 @@ async function inviteLink(page: Page): Promise<string> {
   await expect(create.or(page.getByTestId('share-people-link'))).toBeVisible({ timeout: 30_000 });
   if (await create.isVisible()) await create.click();
   await expect(page.getByTestId('share-people-link')).toBeVisible({ timeout: 60_000 });
-  await page.getByTestId('share-people-role').selectOption('editor');
   await page.getByTestId('share-people-link').click();
   return page.evaluate(() => navigator.clipboard.readText());
 }

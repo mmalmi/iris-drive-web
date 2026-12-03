@@ -59,7 +59,7 @@
   let error = $state('');
 
   const HINT: Record<Mode, string> = {
-    off: 'Only people added can open it',
+    off: 'No published link to this item.',
     link: 'Anyone with the link can view it without signing in',
     edit: 'Anyone with the edit link can contribute without signing in',
     public: 'Anyone can find it and view it',
@@ -127,21 +127,21 @@
 
 {#if subject && canChange}
   <div class="space-y-2 border-t border-surface-2 pt-4" data-testid="general-access">
-    <h3 class="text-sm font-medium text-text-1">General access</h3>
+    <h3 class="text-sm font-medium text-text-1">Web publishing</h3>
     <div class="flex items-center gap-3">
       <span class="{ICON[access]} text-lg text-text-2 shrink-0"></span>
       <select
         class="pick flex-1"
         value={access}
         disabled={busy}
-        aria-label="General access"
+        aria-label="Web publishing"
         data-testid="general-access-select"
         onchange={change}
       >
-        <option value="off">Restricted</option>
+        <option value="off">Unpublished</option>
         <option value="link">Anyone with the link can view</option>
-        {#if documentKind?.kind === 'document'}
-          <option value="edit">Anyone with the link can edit</option>
+        {#if access === 'edit'}
+          <option value="edit">Existing document edit link</option>
         {/if}
         <option value="public">Public</option>
       </select>
@@ -163,6 +163,9 @@
       <div class="bg-surface-2 p-3 rounded">
         <CopyText text={linkShareUrl(own)} truncate={40} class="text-sm" testId="general-access-link" />
       </div>
+      <button class="btn-ghost text-sm text-danger" disabled={busy} onclick={() => void apply('off')}>
+        {access === 'public' ? 'Unpublish' : 'Remove published link'}
+      </button>
     {/if}
     {#if access === 'edit' && editors.length}
       <details>
@@ -186,7 +189,7 @@
   </div>
 {:else if subject && (access !== 'off' || through)}
   <div class="space-y-2 border-t border-surface-2 pt-4" data-testid="general-access">
-    <h3 class="text-sm font-medium text-text-1">General access</h3>
+    <h3 class="text-sm font-medium text-text-1">Web publishing</h3>
     {#if access !== 'off'}
       <p class="flex items-center gap-3 text-sm text-text-2" data-testid="general-access-state">
         <span class="{ICON[access]} text-lg shrink-0"></span>

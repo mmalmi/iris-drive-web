@@ -237,7 +237,7 @@ export function linkTreeName(subject: LinkSubject, npub: string, records: LinkSh
   const base = isDocumentFolderName(name) ? documentTitle(name) : name;
   const at = subject.path.join('/');
   const used = new Set(records
-    .filter((record) => record.npub === npub && !(record.path === at && record.share === subject.share))
+    .filter((record) => record.npub === npub && (record.access === 'off' || record.path !== at || record.share !== subject.share))
     .map((record) => record.tree));
   for (let n = 1; ; n += 1) {
     const candidate = n === 1 ? base : `${base} (${n})`;

@@ -3,6 +3,8 @@ import { get } from 'svelte/store';
 import { finalizeEvent, getPublicKey, nip44 } from 'nostr-tools';
 import { encodeShareInvite, parseShareInvite, type ShareInviteBundle } from '../src/drive/protocol';
 import { acceptedShareRecordFromBundle, acceptedShares } from '../src/drive/shareLibrary';
+import { signShareAccessSnapshot, updateShareGuestRoles } from '../src/drive/shareAdmin';
+import { projectSharedFolderKeys } from '../src/drive/protocolShareSnapshot';
 import { applyShareAccessEvent } from '../src/drive/shareUpdates';
 
 const ownerSecret = new Uint8Array(32).fill(1);
@@ -79,6 +81,19 @@ describe('share access updates', () => {
     expect(applyShareAccessEvent(shareId, update)).toBe(true);
     expect(applyShareAccessEvent(shareId, accessEvent(20, 'Reader'))).toBe(true);
     expect(notifications).toBe(1);
+  });
+
+  it('expires a guest from a signed snapshot without banning their device and refuses an earlier grant', () => {
+    const { folder } = acceptedRecord();
+    const expired = updateShareGuestRoles(folder, ownerSecret, new Map([[readerId, undefined]]), 40);
+    expect(applyShareAccessEvent(shareId, signShareAccessSnapshot(ownerSecret, expired))).toBe(true);
+    expect(applyShareAccessEvent(shareId, accessEvent(30, 'Reader'))).toBe(true);
+    const current = get(acceptedShares)[0].folder;
+    expect(current.access?.devices?.[reader].profile_id).toBe(readerId);
+    expect(current.access?.tombstones?.[reader]).toBeUndefined();
+    expect(projectSharedFolderKeys(current).active_facets[reader]).toBeUndefined();
+    const epoch = Object.values(current.access!.key_epochs!).at(-1)!;
+    expect(Object.keys(epoch.wrapped_secrets)).toEqual([owner]);
   });
 
   it('ignores a newer update signed by someone without admin access', () => {

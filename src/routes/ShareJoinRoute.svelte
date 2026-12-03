@@ -4,7 +4,8 @@
    * an admin's Drive has done it, then open the folder.
    */
   import DriveSetup from '../components/DriveSetup.svelte';
-  import { nostrStore } from '../nostr';
+  import { createDriveProfile, nostrStore } from '../nostr';
+  import { sessionRestored } from '../nostr/store';
   import { activeNostrIdentityRootScope } from '../drive/profileRoute';
   import { acceptedShares } from '../drive/shareLibrary';
   import { parseShareJoinLink, type ShareJoinLink } from '../drive/shareJoinLink';
@@ -29,6 +30,22 @@
   let name = $derived(link ? (link.doc ? documentTitle(link.doc) : link.name) : '');
   let waitingLong = $state(false);
   let error = $state('');
+  let startingGuest = $state(false);
+  let signIn = $state(false);
+  const nativeUrl = $derived(`iris-drive://share-join/${payload}`);
+
+  async function openAsGuest() {
+    if (startingGuest || !$sessionRestored || profileId || !link?.guest) return;
+    startingGuest = true;
+    error = '';
+    try {
+      await createDriveProfile({ guest: true, name: 'Guest' });
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'Could not open as a guest';
+    } finally {
+      startingGuest = false;
+    }
+  }
 
   function openFolder(target: ShareJoinLink) {
     const parts = [target.share_id, 'main', ...(target.doc ? [target.doc] : [])];
@@ -49,6 +66,8 @@
     const target = link;
     if (!target || !profileId) return;
     if (joinedShare(target, $acceptedShares)) {
+      // Opening a second guest link also registers that source of access with the issuer.
+      if (target.guest) void requestToJoin(target).catch(() => {});
       openFolder(target);
       return;
     }
@@ -66,11 +85,30 @@
   });
 </script>
 
+{#snippet openNative()}
+  <a class="text-sm text-accent hover:underline" href={nativeUrl}>Open in Iris Drive</a>
+{/snippet}
+
 {#if !link}
   <div class="flex-1 flex-center p-6" data-testid="share-join-invalid">
     <div class="flex items-center gap-3">
       <span class="i-lucide-circle-alert text-3xl text-warning"></span>
       <h1 class="text-xl font-semibold text-text-1">This link is not valid</h1>
+    </div>
+  </div>
+{:else if !profileId && link.guest && !signIn && !$nostrStore.isLoggedIn}
+  <div class="flex-1 flex-center p-6">
+    <div class="w-full max-w-sm text-center space-y-4">
+      <h1 class="text-xl font-semibold">“{name}” was shared with you</h1>
+      <p class="text-sm text-text-2">This link lets you {link.role === 'editor' ? 'edit' : 'view'} as a guest.</p>
+      <button class="btn-primary" data-testid="share-join-guest" disabled={startingGuest || !$sessionRestored} onclick={openAsGuest}>
+        {startingGuest ? 'Opening…' : 'Open as guest'}
+      </button>
+      {#if error}<p role="alert" class="text-sm text-danger">{error}</p>{/if}
+      <div class="flex justify-center gap-4">
+        <button class="text-sm text-accent" disabled={startingGuest} onclick={() => { signIn = true; }}>Sign in</button>
+        {@render openNative()}
+      </div>
     </div>
   </div>
 {:else if !profileId}
@@ -82,6 +120,7 @@
         <p class="text-sm text-text-2" data-testid="share-join-signin">
           Create a profile or sign in to open “{name}”.
         </p>
+        {@render openNative()}
       </div>
     </DriveSetup>
   </div>
@@ -97,6 +136,7 @@
           You will be let in when the owner’s Drive is open. Keep this page open, or come back to this link later.
         </p>
       {/if}
+      {@render openNative()}
     </div>
   </div>
 {/if}

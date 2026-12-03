@@ -1,4 +1,4 @@
-import { writable } from 'svelte/store';
+import { get, writable } from 'svelte/store';
 import {
   SHARE_INVITE_PREFIX,
   parseShareInvite,
@@ -11,6 +11,7 @@ import {
   type SharedFolder,
   type SharedFolderView,
 } from './protocol';
+import type { GuestAccess } from './shareGuestAccess';
 import type { ShareJoinLink } from './shareJoinLink';
 
 const STORAGE_KEY = 'iris-drive.accepted-shares.v1';
@@ -24,6 +25,8 @@ export interface AcceptedShareRecord {
   shortcuts: ShareShortcut[];
   /** Links this device has handed out that let their holders join the folder. */
   join_links?: ShareJoinLink[];
+  /** The issuing device's record of member permissions supplied by guest links. */
+  guest_access?: Record<string, GuestAccess>;
 }
 
 /** A folder this profile shared itself: it stays in My Drive, not in Shared with me. */
@@ -36,11 +39,41 @@ export interface AcceptedShareView extends AcceptedShareRecord {
   view: SharedFolderView;
 }
 
-export const acceptedShares = writable<AcceptedShareRecord[]>(loadAcceptedShares());
+let savedShares = canUseLocalStorage() ? localStorage.getItem(STORAGE_KEY) : null;
+const shares = writable<AcceptedShareRecord[]>(loadAcceptedShares(savedShares));
 
-if (canUseLocalStorage()) {
-  acceptedShares.subscribe((records) => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+/** Re-read while holding the owner mutation lock and whenever another tab saves a change. */
+export function refreshAcceptedShares(): void {
+  if (!canUseLocalStorage()) return;
+  const current = localStorage.getItem(STORAGE_KEY);
+  if (current === savedShares) return;
+  savedShares = current;
+  shares.set(loadAcceptedShares(current));
+}
+
+function saveAcceptedShares(records: AcceptedShareRecord[]) {
+  if (canUseLocalStorage()) {
+    const serialized = JSON.stringify(records);
+    localStorage.setItem(STORAGE_KEY, serialized);
+    savedShares = serialized;
+  }
+  shares.set(records);
+}
+
+export const acceptedShares = {
+  subscribe: shares.subscribe,
+  set: saveAcceptedShares,
+  update(change: (records: AcceptedShareRecord[]) => AcceptedShareRecord[]) {
+    refreshAcceptedShares();
+    const records = get(shares);
+    const next = change(records);
+    if (next !== records) saveAcceptedShares(next);
+  },
+};
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key === STORAGE_KEY || event.key === null) refreshAcceptedShares();
   });
 }
 
@@ -139,6 +172,7 @@ export function upsertAcceptedShare(
     ...incoming,
     folder: keepExistingFolder ? existing.folder : incoming.folder,
     shortcuts: ownerChanged ? incoming.shortcuts : (existing?.shortcuts ?? incoming.shortcuts),
+    guest_access: incoming.guest_access ?? (ownerChanged ? undefined : existing?.guest_access),
     ...((incoming.join_links ?? (ownerChanged ? undefined : existing?.join_links))
       ? { join_links: incoming.join_links ?? (ownerChanged ? undefined : existing?.join_links) }
       : {}),
@@ -195,10 +229,9 @@ function shareInvitePayload(input: string): string {
   return trimmed.startsWith(SHARE_INVITE_PREFIX) ? trimmed.slice(SHARE_INVITE_PREFIX.length) : trimmed;
 }
 
-function loadAcceptedShares(): AcceptedShareRecord[] {
-  if (!canUseLocalStorage()) return [];
+function loadAcceptedShares(stored: string | null): AcceptedShareRecord[] {
   try {
-    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]') as unknown;
+    const parsed = JSON.parse(stored ?? '[]') as unknown;
     if (!Array.isArray(parsed)) return [];
     return parsed.map(normalizeAcceptedShareRecord).filter((record): record is AcceptedShareRecord => record !== null);
   } catch {
@@ -227,6 +260,7 @@ function normalizeAcceptedShareRecord(value: unknown): AcceptedShareRecord | nul
     invite_payload: record.invite_payload,
     folder: record.folder,
     shortcuts: Array.isArray(record.shortcuts) ? record.shortcuts.filter(isShareShortcut) : [],
+    ...(record.guest_access ? { guest_access: record.guest_access } : {}),
     ...(Array.isArray(record.join_links) ? { join_links: record.join_links } : {}),
   };
 }
@@ -251,9 +285,12 @@ function currentUnixSeconds(): number {
 }
 
 function canUseLocalStorage(): boolean {
-  return Boolean(
-    typeof localStorage !== 'undefined'
-    && typeof localStorage.getItem === 'function'
-    && typeof localStorage.setItem === 'function',
-  );
+  try {
+    return typeof localStorage !== 'undefined'
+      && typeof localStorage.getItem === 'function'
+      && typeof localStorage.setItem === 'function';
+  } catch {
+    // An opaque document can throw when reading the storage property itself.
+    return false;
+  }
 }

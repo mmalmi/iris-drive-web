@@ -126,7 +126,7 @@
   {#if !drive.canEdit && !drive.loading && !drive.gone}
     <span class="shrink-0 text-xs px-2 py-0.5 rounded-full bg-surface-2 text-text-2" data-testid="document-view-only">View only</span>
   {/if}
-  <AccessBadge access={drive.access} label onclick={drive.canManage ? () => void drive.share() : undefined} />
+  <AccessBadge access={drive.access} label onclick={drive.canManage && !drive.loading ? () => void drive.share() : undefined} />
 
   <div class="ml-auto flex items-center gap-1 shrink-0">
     <PresenceAvatars presence={drive.presence} />
@@ -152,7 +152,7 @@
         <span class="i-lucide-ellipsis-vertical text-base"></span>
       </button>
     {/if}
-    <button onclick={() => void drive.share()} class="btn-circle btn-ghost" title="Share" aria-label="Share" data-testid="document-share">
+    <button disabled={drive.loading} onclick={() => void drive.share()} class="btn-circle btn-ghost" title="Share" aria-label="Share" data-testid="document-share">
       <span class="i-lucide-share text-base"></span>
     </button>
     {#if drive.canManage}

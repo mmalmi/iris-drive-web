@@ -81,6 +81,7 @@ describe('items of My Drive shared by link', () => {
     expect(linkTreeName({ path: ['Plans', 'Budget.irissheet'] }, NPUB, [])).toBe('Budget');
     expect(linkTreeName({ path: ['Trip'] }, NPUB, [link({ path: 'Old/Trip' })])).toBe('Trip (2)');
     expect(linkTreeName({ path: ['Trip'] }, NPUB, [link()])).toBe('Trip');
+    expect(linkTreeName({ path: ['Trip'] }, NPUB, [link({ access: 'off' })])).toBe('Trip (2)');
     expect(linkTreeName({ path: ['public'] }, NPUB, [])).toBe('public (2)');
     expect(linkTreeName({ path: ['plan.txt'] }, NPUB, [])).toBe('plan.txt');
     // A whole shared folder is named after the folder.

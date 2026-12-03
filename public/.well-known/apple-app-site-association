@@ -5,7 +5,8 @@
         "appIDs": [
           "J8PPJKD7TA.to.iris.drive.macos",
           "J8PPJKD7TA.to.iris.drive.ios",
-          "8G9P8AN75D.fi.siriusbusiness.drive"
+          "8G9P8AN75D.fi.siriusbusiness.drive",
+          "8G9P8AN75D.to.iris.drive.macos"
         ],
         "components": [
           {

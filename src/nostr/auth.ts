@@ -558,7 +558,7 @@ export async function generateNewKey(): Promise<{ nsec: string; npub: string }> 
 }
 
 export async function createDriveProfile(
-  options: { name?: string } = {},
+  options: { name?: string; guest?: boolean } = {},
 ): Promise<{ nsec: string; npub: string; profileId: NostrIdentityId }> {
   const appKeySecretKey = generateSecretKey();
   const appKeyPubkey = getPublicKey(appKeySecretKey);
@@ -596,10 +596,14 @@ export async function createDriveProfile(
   // The profile is usable at once: this session is its own trust anchor. The
   // signed roster reaches relays in the background and is sent again in full
   // before every later roster change.
+  if (options.guest && (nostrStore.getState().isLoggedIn || getCurrentNostrIdentitySession())) {
+    throw new Error('A Drive session is already open on this device');
+  }
   saveStoredDeviceLabel(activeSession.profileId, activeSession.appKeyPubkey, label);
   saveNostrIdentitySession(activeSession);
-  publishIdentityInBackground(() => publishDriveIdentityRosterOps(activeSession.rosterOps));
-  const applied = await applySecretKey(appKeySecretKey, DRIVE_DEFAULT_TREES, {
+  // The join request carries signed identity evidence. Guests need no discoverable profile.
+  if (!options.guest) publishIdentityInBackground(() => publishDriveIdentityRosterOps(activeSession.rosterOps));
+  const applied = await applySecretKey(appKeySecretKey, options.guest ? [] : DRIVE_DEFAULT_TREES, {
     nostrIdentityId: activeSession.profileId,
     name: options.name?.trim() || undefined,
   });

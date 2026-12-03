@@ -198,7 +198,7 @@
     data-testid="share-modal-backdrop"
   >
     <div
-      class="bg-surface-1 sm:rounded-lg overflow-auto w-screen sm:w-96 sm:border border-surface-3 max-h-full my-auto"
+      class="bg-surface-1 sm:rounded-lg overflow-auto w-screen sm:w-[28rem] sm:border border-surface-3 max-h-full my-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="share-dialog-title"
@@ -214,7 +214,7 @@
       </div>
       {#if people}
         <div class="grid grid-cols-2 gap-2 px-4 pt-3">
-          {#each [[true, 'People'], [false, linkVariants.length > 1 ? 'View link' : 'Read-only copy']] as [value, label] (label)}
+          {#each [[true, 'Manage access'], [false, linkVariants.length > 1 ? 'View link' : 'Read-only copy']] as [value, label] (label)}
             <button
               class={`rounded-md border px-3 py-2 text-sm font-medium transition-colors ${
                 value === showPeople ? 'border-accent bg-accent/10 text-text-1' : 'border-surface-3 text-text-3'
@@ -268,7 +268,7 @@
           <h3 class="px-4 pt-4 text-sm font-medium text-text-1">Read-only copy</h3>
         {/if}
         <p class="px-4 pt-3 text-sm text-text-2" data-testid="share-link-note">
-          Anyone with this link can view a copy as it is now without signing in. Later changes are not included.
+          This link always opens this version. Anyone who has it can keep the copy, even after sharing ends.
         </p>
       {/if}
 

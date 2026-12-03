@@ -3,7 +3,7 @@
    * Invite people to a folder or document: one link, a search to add someone
    * directly, the list of people who have access, and General access.
    */
-  import CopyText from '@iris/svelte-ui/CopyText.svelte';
+  import CopyButton from '@iris/svelte-ui/CopyButton.svelte';
   import { nostrStore } from '../nostr';
   import { activeNostrIdentityRootScope } from '../drive/profileRoute';
   import { projectSharedFolderView, type ShareRole } from '../drive/protocol';
@@ -23,7 +23,9 @@
     addPersonToShare,
     changeShareMemberRole,
     NoDevicesFoundError,
-    disableJoinLinks,
+    createJoinLink,
+    removeJoinLink,
+    hasLinkOnlyAccess,
     joinLinkUrl,
     removeShareMember,
     shareFromDrive,
@@ -36,7 +38,7 @@
   let { target }: Props = $props();
 
   let createdShareId = $state('');
-  let linkRole = $state<'editor' | 'reader'>('editor');
+  const linkRoles = ['reader', 'editor'] as const;
   let busy = $state(false);
   let error = $state('');
 
@@ -44,19 +46,6 @@
   let shareId = $derived(target.kind === 'share' ? target.shareId : createdShareId);
   let record = $derived($acceptedShares.find((item) => item.share_id === shareId && item.local_profile_id === profileId) ?? null);
   let view = $derived(record ? projectSharedFolderView(record.folder, [], $nostrStore.pubkey ?? '') : null);
-  let link = $state('');
-  // Making the link on first use stores it, so this runs as an effect, not a derivation.
-  $effect(() => {
-    if (!record || !view?.can_admin) {
-      link = '';
-      return;
-    }
-    try {
-      link = joinLinkUrl(record.share_id, linkRole, { doc: target.kind === 'share' ? target.doc : undefined });
-    } catch {
-      link = '';
-    }
-  });
   let people = $derived((view?.members ?? []).filter((member) => member.status !== 'revoked'));
 
   // General access: who can open it by its link, without being added; also once it is shared with people.
@@ -90,9 +79,9 @@
     return sharing;
   }
 
-  function create() {
+  function create(role: 'reader' | 'editor') {
     void run(async () => {
-      await shared();
+      await createJoinLink(await shared(), role);
     });
   }
 
@@ -204,119 +193,135 @@
   </div>
 {/snippet}
 
-<div class="p-4 space-y-4" data-testid="share-people">
-  {#if !record}
-    <p class="text-sm text-text-2">
-      Invite people to work on “{target.kind === 'drive' ? target.name : 'this folder'}” with you.
-    </p>
-    {@render addPeople()}
-    <button class="btn-ghost w-full" disabled={busy || target.kind !== 'drive'} onclick={create} data-testid="share-people-create">
-      <span class={busy ? 'i-lucide-loader-2 animate-spin' : 'i-lucide-link'}></span>
-      Create invite link
-    </button>
-  {:else if view?.can_admin}
-    <label class="flex items-center gap-2 text-sm text-text-2">
-      People who join with the link
-      <select class="pick" bind:value={linkRole} aria-label="Link access" data-testid="share-people-role">
-        <option value="editor">can edit</option>
-        <option value="reader">can view</option>
-      </select>
-    </label>
-    <div class="bg-surface-2 p-3 rounded">
-      <CopyText text={link} truncate={40} class="text-sm" testId="share-people-link" />
-    </div>
-    <div class="flex items-center gap-2">
-      <p class="flex-1 text-xs text-text-3">People are added while Drive is open on this device.</p>
-      <button
-        class="btn-ghost text-xs"
-        title="The current link stops working. People who already joined keep their access."
-        disabled={busy}
-        data-testid="share-people-reset"
-        onclick={() => disableJoinLinks(shareId)}
-      >
-        Reset link
-      </button>
-    </div>
-
-    {@render addPeople()}
-  {:else}
-    <p class="text-sm text-text-2">Only the owner can invite people to this folder.</p>
-  {/if}
-
-  {#if record}
-    <div class="divide-y divide-surface-2" data-testid="share-people-list">
-      {#each adding as item (item.pubkey)}
-        <div class="py-2 flex items-center gap-3" data-testid="share-people-adding">
-          <Avatar pubkey={item.pubkey} size={20} />
-          <span class="min-w-0 flex-1">
-            <span class="block text-sm text-text-1 truncate">{item.name}</span>
-            {#if item.error}
-              <span class="block text-xs text-danger" data-testid="share-people-adding-error">{item.error}</span>
+<div class="p-4 space-y-5" data-testid="share-people">
+  {#if (!record && target.kind === 'drive') || view?.can_admin}
+    <section aria-labelledby="share-links-heading" class="space-y-2">
+      <h3 id="share-links-heading" class="text-sm font-semibold text-text-1">Share by link</h3>
+      {#if target.kind === 'share' && target.doc && record && record.folder.source_path.split('/').at(-1) !== target.doc}
+        <p class="text-xs text-text-2">These links give access to the whole “{record.folder.display_name}” folder.</p>
+      {/if}
+      <div class="divide-y divide-surface-3 rounded-lg border border-surface-3">
+        {#each linkRoles as role}
+          {@const label = role === 'editor' ? 'Can edit' : 'Can view'}
+          {@const suffix = role === 'editor' ? '' : '-reader'}
+          {@const url = record && joinLinkUrl(record, role, { doc: target.kind === 'share' ? target.doc : undefined })}
+          {@const legacy = url && !record?.join_links?.find(link => link.role === role)?.guest}
+          <div role="group" aria-label={label} class="px-3 py-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="flex-1 whitespace-nowrap text-sm font-medium">{label}</span>
+              {#if url}
+                <CopyButton text={url} label="Copy link" copiedLabel="Copied" class="btn-ghost text-sm"
+                  testId={'share-people-link' + suffix} />
+                <button class="btn-ghost text-danger text-sm" disabled={busy}
+                  onclick={() => void run(() => removeJoinLink(shareId, role))}>Remove link</button>
+              {:else}
+                <button class="btn-ghost text-accent text-sm" disabled={busy}
+                  onclick={() => create(role)} data-testid={'share-people-create' + suffix}>Create link</button>
+              {/if}
+            </div>
+            {#if legacy}
+              <p class="mt-1 text-xs text-text-3">Older invite link. People who already joined keep their access when you remove it.</p>
             {/if}
-          </span>
-          {#if item.error}
-            <button
-              class="btn-ghost h-8 w-8 min-h-8 min-w-8 p-0"
-              aria-label="Dismiss"
-              onclick={() => { adding = adding.filter((other) => other.pubkey !== item.pubkey); }}
-            >
-              <span class="i-lucide-x text-base"></span>
-            </button>
-          {:else}
-            <span class="text-xs text-text-3">Adding…</span>
-          {/if}
-        </div>
-      {/each}
-      {#each people as member (member.profile_id)}
-        {@const pubkey = memberPubkey(member.profile_id)}
-        <div class="py-2 flex items-center gap-3" data-testid="share-people-member">
-          {#if pubkey}
-            <Avatar {pubkey} size={20} />
-          {:else}
-            <span class="i-lucide-user-round text-text-3"></span>
-          {/if}
-          {#if member.profile_id === profileId}
-            <span class="min-w-0 flex-1 text-sm text-text-1 truncate">{member.display_name} (you)</span>
-          {:else}
-            <a
-              class="min-w-0 flex-1 text-sm text-text-1 truncate no-underline hover:underline"
-              href={personHref(record.folder, member.profile_id)}
-              onclick={closeShareDialog}
-              data-testid="share-people-member-link"
-            >{member.display_name}</a>
-          {/if}
-          <FollowBadge {pubkey} />
-          {#if member.can_change_role}
-            <select
-              class="pick"
-              value={member.role}
-              disabled={busy}
-              aria-label={`Access for ${member.display_name}`}
-              data-testid="share-people-member-role"
-              onchange={(event) => changeRole(member.profile_id, event)}
-            >
-              <option value="reader">Reader</option>
-              <option value="editor">Editor</option>
-            </select>
-          {:else}
-            <span class="text-xs text-text-3">{member.role_label}</span>
-          {/if}
-          {#if member.can_revoke}
-            <button
-              class="btn-ghost h-8 w-8 min-h-8 min-w-8 p-0 text-danger"
-              title="Remove"
-              aria-label={`Remove ${member.display_name}`}
-              disabled={busy}
-              data-testid="share-people-remove"
-              onclick={() => void run(() => removeShareMember(shareId, member.profile_id))}
-            >
-              <span class="i-lucide-user-minus text-base"></span>
-            </button>
-          {/if}
-        </div>
-      {/each}
-    </div>
+          </div>
+        {/each}
+      </div>
+      <p class="text-xs text-text-3">New guests can join while Drive is open on this device. Removing a link ends the access it grants.</p>
+    </section>
   {/if}
+
+  <section aria-labelledby="share-people-heading" class="space-y-2 border-t border-surface-3 pt-4">
+    <h3 id="share-people-heading" class="text-sm font-semibold text-text-1">People with access</h3>
+    {#if (!record && target.kind === 'drive') || view?.can_admin}
+      <p class="text-xs text-text-3">People you add here keep access when a link is removed.</p>
+      {@render addPeople()}
+    {:else}
+      <p class="text-xs text-text-2">Only the owner can add people.</p>
+    {/if}
+
+    {#if record}
+      <div class="divide-y divide-surface-2" data-testid="share-people-list">
+        {#each adding as item (item.pubkey)}
+          <div class="py-2 flex items-center gap-3" data-testid="share-people-adding">
+            <Avatar pubkey={item.pubkey} size={20} />
+            <span class="min-w-0 flex-1">
+              <span class="block text-sm text-text-1 truncate">{item.name}</span>
+              {#if item.error}
+                <span class="block text-xs text-danger" data-testid="share-people-adding-error">{item.error}</span>
+              {/if}
+            </span>
+            {#if item.error}
+              <button
+                class="btn-ghost h-8 w-8 min-h-8 min-w-8 p-0"
+                aria-label="Dismiss"
+                onclick={() => { adding = adding.filter((other) => other.pubkey !== item.pubkey); }}
+              >
+                <span class="i-lucide-x text-base"></span>
+              </button>
+            {:else}
+              <span class="text-xs text-text-3">Adding…</span>
+            {/if}
+          </div>
+        {/each}
+        {#each people as member (member.profile_id)}
+          {@const pubkey = memberPubkey(member.profile_id)}
+          {@const viaLink = hasLinkOnlyAccess(record, member.profile_id)}
+          <div class="py-2 flex items-center gap-3" data-testid="share-people-member">
+            {#if pubkey}
+              <Avatar {pubkey} size={20} />
+            {:else}
+              <span class="i-lucide-user-round text-text-3"></span>
+            {/if}
+            {#if member.profile_id === profileId}
+              <span class="min-w-0 flex-1 text-sm text-text-1 truncate">{member.display_name} (you)</span>
+            {:else}
+              <a
+                class="min-w-0 flex-1 text-sm text-text-1 truncate no-underline hover:underline"
+                href={personHref(record.folder, member.profile_id)}
+                onclick={closeShareDialog}
+                data-testid="share-people-member-link"
+              >
+                <span class="block truncate">{member.display_name}</span>
+                {#if viaLink}<span class="block text-xs text-text-3">Via link</span>{/if}
+              </a>
+            {/if}
+            <FollowBadge {pubkey} />
+            {#if view?.can_admin && viaLink}
+              <button class="btn-ghost text-xs" disabled={busy} title="Give this person access even after their link is removed"
+                onclick={() => void run(() => changeShareMemberRole(shareId, member.profile_id, member.role))}>Keep access</button>
+            {/if}
+            {#if member.can_change_role}
+              <select
+                class="pick"
+                value={member.role}
+                disabled={busy}
+                aria-label={`Access for ${member.display_name}`}
+                data-testid="share-people-member-role"
+                onchange={(event) => changeRole(member.profile_id, event)}
+              >
+                <option value="reader">Reader</option>
+                <option value="editor">Editor</option>
+              </select>
+            {:else}
+              <span class="text-xs text-text-3">{member.role_label}</span>
+            {/if}
+            {#if member.can_revoke}
+              <button
+                class="btn-ghost h-8 w-8 min-h-8 min-w-8 p-0 text-danger"
+                title="Remove"
+                aria-label={`Remove ${member.display_name}`}
+                disabled={busy}
+                data-testid="share-people-remove"
+                onclick={() => void run(() => removeShareMember(shareId, member.profile_id))}
+              >
+                <span class="i-lucide-user-minus text-base"></span>
+              </button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+  </section>
 
   {#if general}
     <GeneralAccess target={general} name={record?.folder.display_name} />

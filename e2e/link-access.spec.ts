@@ -30,7 +30,6 @@ async function inviteEditors(page: Page): Promise<string> {
   await expect(page.getByTestId('share-people')).toBeVisible({ timeout: 30_000 });
   await page.getByTestId('share-people-create').click();
   await expect(page.getByTestId('share-people-link')).toBeVisible({ timeout: 60_000 });
-  await page.getByTestId('share-people-role').selectOption('editor');
   await page.getByTestId('share-people-link').click();
   const link = await page.evaluate(() => navigator.clipboard.readText());
   expect(link).toContain('#/share-join/');
@@ -234,7 +233,7 @@ test.describe('anyone with the link can view', () => {
     const badge = page.getByTestId('access-badge');
     await expect(badge).toHaveAttribute('data-access', 'link');
     await expect(badge).toHaveText('Anyone with the link');
-    await expect(badge).toHaveAttribute('title', /^Anyone with the link can view this\. Shared with people/);
+    await expect(badge).toHaveAttribute('title', /^Anyone with the link can edit this\. Shared with people/);
     // A file inside opens through the folder's link.
     await openRowMenu(page, 'plan.txt').then((menu) => menu.getByTestId('row-menu-share').click());
     await expect(page.getByTestId('general-access-through')).toContainText('Anyone with the link to “Trip” can view it', { timeout: 30_000 });
@@ -287,7 +286,9 @@ test.describe('anyone with the link can view', () => {
       await page.getByTestId('general-access-select').selectOption('off');
       await expect(page.getByTestId('general-access-link')).toHaveCount(0);
       await page.keyboard.press('Escape');
-      await expect(badge).toHaveAttribute('data-access', 'people');
+      // The separate guest edit link still grants access.
+      await expect(badge).toHaveAttribute('data-access', 'link');
+      await expect(badge).toHaveAttribute('title', /can edit this/);
       await expect(guest.getByTestId('access-badge')).toHaveAttribute('data-access', 'people', { timeout: 60_000 });
     } finally {
       await guestContext.close();

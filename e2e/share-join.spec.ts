@@ -14,12 +14,12 @@ import {
 async function inviteLink(page: Page, role: 'editor' | 'reader' = 'editor'): Promise<string> {
   await expect(page.getByTestId('share-modal')).toBeVisible({ timeout: 30_000 });
   if (await page.getByTestId('share-people').count() === 0) await page.getByTestId('share-tab-people').click();
-  const create = page.getByTestId('share-people-create');
-  await expect(create.or(page.getByTestId('share-people-link'))).toBeVisible({ timeout: 30_000 });
+  const permission = page.getByRole('group', { name: role === 'editor' ? 'Can edit' : 'Can view', exact: true });
+  const create = permission.getByRole('button', { name: 'Create link' });
+  const copy = permission.getByRole('button', { name: 'Copy link' });
+  await expect(create.or(copy)).toBeVisible({ timeout: 30_000 });
   if (await create.isVisible()) await create.click();
-  await expect(page.getByTestId('share-people-link')).toBeVisible({ timeout: 60_000 });
-  await page.getByTestId('share-people-role').selectOption(role);
-  await page.getByTestId('share-people-link').click();
+  await copy.click({ timeout: 60_000 });
   const link = await page.evaluate(() => navigator.clipboard.readText());
   expect(link).toContain('#/share-join/');
   return link;
@@ -50,10 +50,10 @@ test.describe('sharing from the browser', () => {
     await expect(page).not.toHaveURL(new RegExp(`#/${owner.profileId}/`), { timeout: 30_000 });
     await expect(page).toHaveURL(/\/main\/Plan\.irisdoc$/);
     await expect(documentBody(page)).toContainText('Owner wrote this.', { timeout: 60_000 });
-    // An invite link lets people join; it does not open the document to anyone who has it.
-    await expect(page.getByTestId('access-badge')).toHaveAttribute('data-access', 'people');
-    await expect(page.getByTestId('access-badge')).toHaveAttribute('title', 'Shared, nobody has joined yet. People with the invite link can join');
-    await expect(page.getByTestId('access-badge')).not.toContainText(/anyone/i);
+    // The owner sees which guest permission is active.
+    await expect(page.getByTestId('access-badge')).toHaveAttribute('data-access', 'link');
+    await expect(page.getByTestId('access-badge')).toHaveAttribute('title', 'Anyone with the link can edit this. Shared with people, nobody has joined yet');
+    await expect(page.getByTestId('access-badge')).toHaveText('Anyone with the link');
 
     const guestContext = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
     try {
@@ -83,7 +83,7 @@ test.describe('sharing from the browser', () => {
       await expect(documentBody(guest)).toContainText('Still here.');
 
       // Each sees who else can open it: the owner who joined and that the link lets more join, the guest that it is shared.
-      await expect(page.getByTestId('access-badge')).toHaveAttribute('title', 'Shared with 1 person. People with the invite link can join', { timeout: 30_000 });
+      await expect(page.getByTestId('access-badge')).toHaveAttribute('title', 'Anyone with the link can edit this. Shared with 1 person', { timeout: 30_000 });
       await expect(guest.getByTestId('access-badge')).toHaveAttribute('data-access', 'people');
       await expect(guest.getByTestId('access-badge')).toContainText('Shared with 1');
 
@@ -97,7 +97,7 @@ test.describe('sharing from the browser', () => {
       const original = page.url();
       // In the owner's Drive the shared document is marked in the list, where everything else is private.
       await page.getByRole('link', { name: 'My Drive' }).click();
-      await expect(page.getByTestId('document-entry').getByTestId('access-icon')).toHaveAttribute('data-access', 'people', { timeout: 30_000 });
+      await expect(page.getByTestId('document-entry').getByTestId('access-icon')).toHaveAttribute('data-access', 'link', { timeout: 30_000 });
       await page.screenshot({ path: testInfo.outputPath('owner-drive-list.png') });
       await chooseNew(page, 'Document');
       await page.getByPlaceholder('Document name...').fill('Plan');
@@ -113,14 +113,17 @@ test.describe('sharing from the browser', () => {
       await guest.goto(`${new URL(guest.url()).origin}/#/shared-with-me`);
       await expect(guest.getByText('Plan').first()).toBeVisible({ timeout: 30_000 });
 
-      // Removing the guest ends their editing.
+      // Removing the edit link also ends the guest's link-only permission.
       await page.getByTestId('document-share').click();
-      await page.getByTestId('share-people-remove').click();
+      const editors = page.getByRole('group', { name: 'Can edit', exact: true });
+      await editors.getByRole('button', { name: 'Remove link' }).click();
+      await expect(editors.getByRole('button', { name: 'Create link' })).toBeVisible();
       await expect(page.getByTestId('share-people-member')).toHaveCount(1, { timeout: 30_000 });
-      // Resetting the link replaces it, so the one already handed out stops admitting people.
-      await page.getByTestId('share-people-reset').click();
-      await page.getByTestId('share-people-link').click();
-      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()), { timeout: 15_000 }).not.toBe(link);
+      await page.keyboard.press('Escape');
+      await page.reload();
+      await page.getByTestId('document-share').click();
+      await expect(editors.getByRole('button', { name: 'Create link' })).toBeVisible();
+      await expect(editors.getByRole('button', { name: 'Copy link' })).toHaveCount(0);
       await page.keyboard.press('Escape');
       await guest.goto(onThisOrigin(guest, link));
       await expect(guest.getByTestId('share-join-waiting').or(guest.getByTestId('document-content'))).toBeVisible({ timeout: 30_000 });
@@ -402,7 +405,53 @@ test.describe('sharing from the browser', () => {
     }
   });
 
-  test('a visitor without an account creates one and lands in the shared folder, read-only for a view link', async ({ page, browser, relayUrl }) => {
+  test('removing an edit link ends guest uploads and leaves the view link usable', async ({ page, browser, relayUrl }, testInfo) => {
+    await prepareFreshSession(page, relayUrl);
+    await createDriveProfile(page, 'Folder owner');
+    await chooseNew(page, 'Folder');
+    await page.getByPlaceholder('Folder name...').fill('Field notes');
+    await page.getByPlaceholder('Folder name...').press('Enter');
+    await openListedFile(page, 'Field notes');
+    const openShare = page.locator('button[title="Share"]').filter({ visible: true }).first();
+    await openShare.click();
+    const viewLink = await inviteLink(page, 'reader');
+    const editLink = await inviteLink(page, 'editor');
+    await page.screenshot({ path: testInfo.outputPath('folder-share-links.png') });
+    await page.keyboard.press('Escape');
+    const guestContext = await browser.newContext();
+    try {
+      const guest = await guestContext.newPage();
+      await prepareFreshSession(guest, relayUrl);
+      await guest.goto(onThisOrigin(guest, editLink));
+      await guest.getByTestId('share-join-guest').click();
+      await guest.getByTestId('upload-files-input').setInputFiles({
+        name: 'guest-note.txt', mimeType: 'text/plain', buffer: Buffer.from('Added by a guest'),
+      });
+      await expect(page.getByRole('link', { name: /^guest-note\.txt/ })).toBeVisible({ timeout: 60_000 });
+      // The same guest uses the independent view link before the edit grant is withdrawn.
+      await guest.goto(onThisOrigin(guest, viewLink));
+      await expect(guest.getByRole('link', { name: /^guest-note\.txt/ })).toBeVisible({ timeout: 60_000 });
+      await openShare.click();
+      const edit = page.getByRole('group', { name: 'Can edit', exact: true });
+      await edit.getByRole('button', { name: 'Remove link' }).click();
+      await expect(edit.getByRole('button', { name: 'Create link' })).toBeEnabled();
+      await expect(guest.getByTestId('upload-files-input')).toHaveCount(0, { timeout: 60_000 });
+      await page.keyboard.press('Escape');
+      await page.reload();
+      await openShare.click();
+      await expect(edit.getByRole('button', { name: 'Create link' })).toBeVisible();
+      expect(await inviteLink(page, 'reader')).toBe(viewLink);
+      await guest.goto(onThisOrigin(guest, viewLink));
+      await expect(guest.getByRole('link', { name: /^guest-note\.txt/ })).toBeVisible({ timeout: 60_000 });
+      await expect(guest.getByTestId('upload-files-input')).toHaveCount(0);
+      await page.setViewportSize({ width: 375, height: 667 });
+      await page.screenshot({ path: testInfo.outputPath('mobile-after-link-removal.png') });
+    } finally {
+      await guestContext.close();
+    }
+  });
+
+  test('a visitor opens a folder as a guest and a view link keeps its documents read-only', async ({ page, browser, relayUrl }) => {
     await prepareFreshSession(page, relayUrl);
     await createDriveProfile(page, 'Owner');
     await chooseNew(page, 'Folder');
@@ -425,9 +474,7 @@ test.describe('sharing from the browser', () => {
       const guest = await guestContext.newPage();
       await prepareFreshSession(guest, relayUrl);
       await guest.goto(onThisOrigin(guest, link));
-      await expect(guest.getByTestId('share-join-signin')).toContainText('Trip', { timeout: 30_000 });
-      await expect(guest.getByRole('link', { name: 'Get the Iris Drive app' })).toHaveCount(0);
-      await createDriveProfile(guest, 'Reader');
+      await guest.getByTestId('share-join-guest').click();
 
       await expect(guest.getByTestId('document-entry').filter({ hasText: 'Packing' }).first()).toBeVisible({ timeout: 90_000 });
       await guest.getByTestId('document-entry').filter({ hasText: 'Packing' }).first().dblclick();

@@ -28,6 +28,8 @@ import {
   shareRecipientsFromJoinRequest,
   type ShareJoinLink,
 } from '../src/drive/shareJoinLink';
+import type { AcceptedShareRecord } from '../src/drive/shareLibrary';
+import { addDirectRole, admitGuest, hasLinkOnlyAccess, keepDirectRole, withdrawJoinLink } from '../src/drive/shareGuestAccess';
 import { validateShareAccessUpdate } from '../src/drive/protocolShareSnapshotValidation';
 
 const ownerSecret = generateSecretKey();
@@ -254,5 +256,74 @@ describe('joining by link', () => {
     // An unrelated event from the right key is not an access list either.
     const junk = finalizeEvent({ kind: 30078, created_at: 1, content: '{}', tags: [['d', folder.share_id]] }, ownerSecret);
     expect(folderFromAccessEventForJoin(link, junk, guest.pubkey)).toBeNull();
+  });
+});
+
+describe('revocable guest access', () => {
+  function fixture() {
+    const folder = newFolder();
+    const guest = profileDevice(guestProfile);
+    const edit = { ...joinLink(folder, 'editor'), guest: true as const };
+    const view = { ...joinLink(folder, 'reader'), guest: true as const };
+    const evidence = recipientEvidenceForAppKey({
+      appKeySecretKey: guest.secret, profileId: guestProfile, rosterOps: guest.rosterOps, acceptedAt: 110,
+    });
+    const record: AcceptedShareRecord = {
+      share_id: folder.share_id, local_profile_id: ownerProfile, accepted_at: 100,
+      invite_payload: '', folder, shortcuts: [], join_links: [edit, view],
+    };
+    const join = (record: AcceptedShareRecord, link = edit) =>
+      admitGuest(record, link, shareRecipientsFromJoinRequest(link, buildShareJoinRequest(link, evidence, 112)), ownerSecret, 115);
+    return { guest, edit, view, record, join };
+  }
+
+  it('keeps view access when the edit link is removed, then rotates the key when view access ends', () => {
+    const { record, join, guest, edit, view } = fixture();
+    for (const order of [[view, edit], [edit, view]]) {
+      let current = join(join(record, order[0]), order[1]);
+      expect(hasLinkOnlyAccess(current, guestProfile)).toBe(true);
+      expect(sharedFolderAuthorizedWriterPubkeys(current.folder)).toContain(guest.pubkey);
+      current = withdrawJoinLink(current, 'editor', ownerSecret, 120);
+      expect(sharedFolderAuthorizedWriterPubkeys(current.folder)).not.toContain(guest.pubkey);
+      expect(sharedFolderKeyRecipientPubkeys(current.folder)).toContain(guest.pubkey);
+      expect(join(current, edit)).toBe(current);
+      const removed = withdrawJoinLink(current, 'reader', ownerSecret, 125);
+      expect(sharedFolderKeyRecipientPubkeys(removed.folder)).not.toContain(guest.pubkey);
+      expect(unwrap(removed.folder, ownerSecret)).not.toEqual(unwrap(current.folder, ownerSecret));
+      expect(join(removed, view)).toBe(removed);
+      const fresh = { ...joinLink(removed.folder), guest: true as const };
+      expect(sharedFolderAuthorizedWriterPubkeys(join({ ...removed, join_links: [fresh] }, fresh).folder)).toContain(guest.pubkey);
+    }
+  });
+
+  it('keeps named and legacy grants when a link is removed and honors explicit role decisions', () => {
+    const { record, join, guest } = fixture();
+    const reader = addShareRecipients(record.folder, ownerSecret, [{ profile_id: guestProfile, app_pubkey: guest.pubkey, role: 'reader' }], 106);
+    const elevated = join({ ...record, folder: reader });
+    expect(hasLinkOnlyAccess(elevated, guestProfile)).toBe(false);
+    expect(sharedFolderAuthorizedWriterPubkeys(elevated.folder)).toContain(guest.pubkey);
+    expect(projectSharedFolderView(withdrawJoinLink(elevated, 'editor', ownerSecret, 121).folder, [], guest.pubkey).can_write).toBe(false);
+    const named = addDirectRole(join(record), guestProfile, 'editor');
+    expect(sharedFolderAuthorizedWriterPubkeys(withdrawJoinLink(named, 'editor', ownerSecret, 121).folder)).toContain(guest.pubkey);
+    const chosen = { ...keepDirectRole(elevated, guestProfile, 'reader'), folder: setShareMemberRole(elevated.folder, ownerSecret, guestProfile, 'reader', 120) };
+    expect(join(chosen)).toBe(chosen);
+    expect(sharedFolderKeyRecipientPubkeys(withdrawJoinLink(chosen, 'editor', ownerSecret, 121).folder)).toContain(guest.pubkey);
+    const legacy = { ...record, folder: reader, join_links: [joinLink(reader, 'reader')] };
+    expect(withdrawJoinLink(legacy, 'reader', ownerSecret, 121).folder).toBe(reader);
+  });
+
+  it('respects manual removal, an independent admin role change, and existing profile-device bindings', () => {
+    const { record, join, guest, edit } = fixture();
+    const first = join(record);
+    const revoked = { ...first, folder: revokeShareMember(first.folder, ownerSecret, guestProfile, 120) };
+    expect(join(revoked)).toBe(revoked);
+    const changed = { ...first, folder: setShareMemberRole(first.folder, ownerSecret, guestProfile, 'reader', 120) };
+    expect(withdrawJoinLink(changed, 'editor', ownerSecret, 121).folder).toBe(changed.folder);
+    const independent = profileDevice(guestProfile);
+    const proof = recipientEvidenceForAppKey({ appKeySecretKey: independent.secret, profileId: guestProfile, rosterOps: independent.rosterOps, acceptedAt: 125 });
+    const req = shareRecipientsFromJoinRequest(edit, buildShareJoinRequest(edit, proof, 125));
+    const fresh = { ...withdrawJoinLink(first, 'editor', ownerSecret, 125), join_links: [edit] };
+    expect(admitGuest(fresh, edit, req, ownerSecret, 130)).toBe(fresh);
+    expect(sharedFolderAuthorizedWriterPubkeys(fresh.folder)).not.toContain(guest.pubkey);
   });
 });

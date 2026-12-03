@@ -42,12 +42,12 @@ async function step(name: string, run: () => Promise<void>): Promise<void> {
 async function inviteLink(page: Page, role: 'editor' | 'reader' = 'editor'): Promise<string> {
   await expect(page.getByTestId('share-modal')).toBeVisible({ timeout: 30_000 });
   if (await page.getByTestId('share-people').count() === 0) await page.getByTestId('share-tab-people').click();
-  const create = page.getByTestId('share-people-create');
-  await expect(create.or(page.getByTestId('share-people-link'))).toBeVisible({ timeout: 30_000 });
+  const permission = page.getByRole('group', { name: role === 'editor' ? 'Can edit' : 'Can view', exact: true });
+  const create = permission.getByRole('button', { name: 'Create link' });
+  const copy = permission.getByRole('button', { name: 'Copy link' });
+  await expect(create.or(copy)).toBeVisible({ timeout: 30_000 });
   if (await create.isVisible()) await create.click();
-  await expect(page.getByTestId('share-people-link')).toBeVisible({ timeout: 60_000 });
-  await page.getByTestId('share-people-role').selectOption(role);
-  await page.getByTestId('share-people-link').click();
+  await copy.click({ timeout: 60_000 });
   return page.evaluate(() => navigator.clipboard.readText());
 }
 

@@ -51,6 +51,18 @@ describe('iris-files app branding', () => {
     expect(source).not.toContain("'iris-logo.png'");
   });
 
+  it('associates Android HTTPS links with the release Drive app', () => {
+    const association = JSON.parse(read('public/.well-known/assetlinks.json'));
+    expect(association).toEqual([{
+      relation: ['delegate_permission/common.handle_all_urls'],
+      target: {
+        namespace: 'android_app',
+        package_name: 'to.iris.drive',
+        sha256_cert_fingerprints: [expect.stringMatching(/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/)],
+      },
+    }]);
+  });
+
   it('publishes the Drive universal-link association file', () => {
     const association = JSON.parse(
       fs.readFileSync(path.join(publicDir, '.well-known/apple-app-site-association'), 'utf8')
@@ -58,6 +70,7 @@ describe('iris-files app branding', () => {
 
     expect(association.applinks.details[0].appIDs).toContain('J8PPJKD7TA.to.iris.drive.macos');
     expect(association.applinks.details[0].appIDs).toContain('J8PPJKD7TA.to.iris.drive.ios');
+    expect(association.applinks.details[0].appIDs).toContain('8G9P8AN75D.to.iris.drive.macos');
     // The App Store/TestFlight iOS build (ios/project.yml in iris-drive).
     expect(association.applinks.details[0].appIDs).toContain('8G9P8AN75D.fi.siriusbusiness.drive');
     expect(association.webcredentials.apps).toContain('8G9P8AN75D.fi.siriusbusiness.drive');

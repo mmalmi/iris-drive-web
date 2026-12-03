@@ -20,11 +20,15 @@ test.describe('document edit links', () => {
     await expectSaved(page);
     const original = page.url();
     await page.getByTestId('document-share').click();
-    const mode = page.getByRole('combobox', { name: 'General access', exact: true });
+    const mode = page.getByRole('combobox', { name: 'Web publishing', exact: true });
     await mode.selectOption('link');
     await expect(mode).toHaveValue('link');
     const viewLink = await copiedLink(page);
-    await mode.selectOption('edit');
+    // A document edit URL published by an earlier release must keep working.
+    await page.evaluate(async () => {
+      const { setLinkAccess } = await import('/src/drive/linkShareSync.ts');
+      await setLinkAccess({ path: ['Garden notes.irisdoc'] }, 'edit');
+    });
     const accessError = page.getByTestId('general-access-error');
     await expect.poll(async () => await accessError.isVisible() ? accessError.innerText() : mode.inputValue(), {
       message: 'The owner can copy a confirmed edit link', timeout: 45_000,

@@ -82,6 +82,8 @@ export interface ShareJoinLink {
   admin: string;
   name: string;
   role: Exclude<ShareRole, 'admin'>;
+  /** New guest grants end when the owner removes this link. */
+  guest?: true;
   /** The link's own secret key, hex. */
   key: string;
   /** A document to open inside the folder. */
@@ -110,6 +112,7 @@ export function parseShareJoinLink(input: string): ShareJoinLink {
   if (link.v !== 1 || !UUID.test(link.share_id) || !UUID.test(link.owner_profile_id)
     || link.share_id === link.owner_profile_id
     || !HEX32.test(link.admin) || !HEX32.test(link.key) || typeof link.name !== 'string'
+    || (link.guest !== undefined && link.guest !== true)
     || (link.role !== 'editor' && link.role !== 'reader')
     || (link.doc !== undefined && (typeof link.doc !== 'string' || link.doc.includes('/')))) {
     throw new Error('This link is not valid');

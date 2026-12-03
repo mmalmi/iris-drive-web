@@ -78,8 +78,10 @@ export function waitUntilJoined(link: ShareJoinLink, onJoined: (record: Accepted
     } catch {
       return;
     }
+    const current = joinedShare(link, get(acceptedShares));
+    if (!current) return;
     stop();
-    onJoined(record);
+    onJoined(current);
   };
   // A relay that was slow to store the list is asked again until the list arrives.
   const check = () => {
@@ -101,6 +103,7 @@ export function joinedShare(link: ShareJoinLink, records: AcceptedShareRecord[])
   return records.find((record) => record.share_id === link.share_id
     && record.local_profile_id === context.session.profileId
     && record.folder.owner_profile_id === link.owner_profile_id
+    && projectSharedFolderKeys(record.folder).active_facets[context.session.appKeyPubkey]
     && sharedFolderAppKeyCanAdmin(record.folder, projectSharedFolderKeys(record.folder), link.admin)) ?? null;
 }
 

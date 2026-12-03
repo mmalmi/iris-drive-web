@@ -124,7 +124,8 @@ function retired(): Set<string> {
  */
 async function unpublish(record: LinkShare): Promise<void> {
   const { cid } = await getTree().putDirectory([]);
-  await getRefResolver().publish?.(`${record.npub}/${record.tree}`, cid, { visibility: 'link-visible' });
+  const result = await getRefResolver().publish?.(`${record.npub}/${record.tree}`, cid, { visibility: 'link-visible' });
+  if (!result?.success) throw new Error('Could not remove the published link. Drive will retry.');
   published.delete(record.tree);
   const done = retired();
   done.add(`${record.tree}@${record.at}`);
@@ -197,13 +198,15 @@ export async function setLinkAccess(subject: LinkSubject, mode: LinkAccess | 'of
     const retired = current.edit && queueEditPolicy(current, false);
     const record: LinkShare = { ...current, edit: undefined, editableByLink: false, access: 'off', at: Math.max(Date.now(), current.at + 1) };
     linkShares.update((items) => mergeLinkShares(items, [record]));
-    if (record.npub === me.npub) await unpublish(record);
     tell(record);
-    if (retired) await confirmRestriction(retired);
+    await Promise.all([
+      record.npub === me.npub ? unpublish(record) : undefined,
+      retired ? confirmRestriction(retired) : undefined,
+    ]);
     return record;
   }
   // A link this device made before comes back the same; another device's link stays that device's to keep current.
-  const mine = current?.npub === me.npub ? current : null;
+  const mine = current && current.npub === me.npub && current.access !== 'off' ? current : null;
   const item = { profile: me.profile, path: subject.path.join('/'), ...(subject.share ? { share: subject.share } : {}) };
   const content = await publishedContent(item);
   if (!content) {

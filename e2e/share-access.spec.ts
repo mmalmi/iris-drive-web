@@ -47,11 +47,11 @@ test.describe('access to shared folders', () => {
     const address = new URL(page.url()).hash;
     expect(address).toMatch(/^#\/[0-9a-f-]{36}\/main$/);
 
-    // The invite link lets people join; it does not open the folder to anyone with it.
+    // The edit link grants access; the bare folder address still requires membership.
     const badge = page.getByTestId('access-badge');
-    await expect(badge).toHaveAttribute('data-access', 'people');
-    await expect(badge).toHaveText('Shared');
-    await expect(badge).toHaveAttribute('title', /invite link can join/);
+    await expect(badge).toHaveAttribute('data-access', 'link');
+    await expect(badge).toHaveText('Anyone with the link');
+    await expect(badge).toHaveAttribute('title', /can edit this/);
 
     const visitorContext = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
     try {
@@ -132,7 +132,7 @@ test.describe('access to shared folders', () => {
     await page.getByTestId('share-tab-link').click();
     await expect(page.getByTestId('share-tab-link')).toHaveText('Read-only copy');
     await expect(page.getByTestId('share-link-note')).toHaveText(
-      'Anyone with this link can view a copy as it is now without signing in. Later changes are not included.',
+      'This link always opens this version. Anyone who has it can keep the copy, even after sharing ends.',
     );
     await page.getByTestId('share-copy-url').click();
     const copyLink = await page.evaluate(() => navigator.clipboard.readText());

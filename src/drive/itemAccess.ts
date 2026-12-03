@@ -71,14 +71,14 @@ function sharedAccess(record: AcceptedShareRecord): PeopleAccess {
     unknownRecipients = true;
   }
   profiles.delete(record.local_profile_id);
-  return { kind: 'people', people: profiles.size, ...(unknownRecipients ? { unknownRecipients } : {}), ...(record.join_links?.length ? { invite: true } : {}) };
+  return { kind: 'people', people: profiles.size, ...(unknownRecipients ? { unknownRecipients } : {}), ...(record.join_links?.some(link => !link.guest) ? { invite: true } : {}) };
 }
 
 /** Shared with people and open to anyone with the link: the link is the wider access, so it leads. */
-function withLink(access: PeopleAccess, link: LinkShare | null): ItemAccess {
-  if (!link) return access;
+function withLink(access: PeopleAccess, link: LinkShare | null, guestRole?: 'editor' | 'reader'): ItemAccess {
+  if (!link && !guestRole) return access;
   const shared: SharedWithPeople = { people: access.people, ...(access.invite && { invite: true }), ...(access.inherited && { inherited: true }), ...(access.unknownRecipients && { unknownRecipients: true }) };
-  return { kind: link.access === 'public' ? 'public' : 'link', ...(link.editableByLink && { editable: true }), shared };
+  return { kind: link?.access === 'public' ? 'public' : 'link', ...((link?.editableByLink || guestRole === 'editor') && { editable: true }), shared };
 }
 
 /** The link in force over an item of a shared folder: one its owner made in My Drive, or one made in the folder. */
@@ -108,7 +108,9 @@ export function createItemAccessLookup(
     const people = accessForShare(record);
     const directDocument = inner.length === 1 && isDocumentFolderName(inner[0]) && record.folder.source_path?.split('/').at(-1) === inner[0];
     const access = inner.length && !directDocument ? { ...people, inherited: true } : people;
-    return withLink(access, shareLinkCovering(record, inner, profile, links));
+    const guestLinks = record.join_links?.filter(link => link.guest);
+    const guestRole = guestLinks?.find(link => link.role === 'editor')?.role ?? guestLinks?.[0]?.role;
+    return withLink(access, shareLinkCovering(record, inner, profile, links), guestRole);
   };
   const joined = profileId && treeName === 'main' && scope && scope !== profileId
     ? records.find((record) => record.share_id === scope && record.local_profile_id === profileId)

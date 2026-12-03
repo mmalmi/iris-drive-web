@@ -165,6 +165,37 @@ export function revokeShareMember(
   return next;
 }
 
+/** Apply all guest role changes in one snapshot and rotate the key once if anyone loses access. */
+export function updateShareGuestRoles(
+  folder: SharedFolder,
+  signerSecretKey: Uint8Array,
+  roles: ReadonlyMap<string, ShareRole | undefined>,
+  requestedAt: number,
+): SharedFolder {
+  if (!roles.size) return folder;
+  const next = editableCopy(folder, signerSecretKey);
+  const access = next.access as Access;
+  if (roles.has(next.owner_profile_id) || roles.has(signerProfileId(next, signerSecretKey) ?? '')) {
+    throw new Error('Cannot change the folder owner');
+  }
+  let expired = false;
+  access.grants = access.grants.filter(grant => {
+    if (grant.target.type !== 'id' || !roles.has(grant.target.id)) return true;
+    const role = roles.get(grant.target.id);
+    if (role) {
+      grant.role = role;
+      return true;
+    }
+    // Keep device bindings to verify this profile when it presents a fresh link.
+    expired = true;
+    return false;
+  });
+  const at = nextUpdateTime(access, requestedAt);
+  if (expired) rotateShareKey(next, signerSecretKey, latestEpoch(access) + 1, at);
+  else access.updated_at = at;
+  return next;
+}
+
 /** The signed access list other devices accept as the folder's current membership. */
 export function signShareAccessSnapshot(signerSecretKey: Uint8Array, folder: SharedFolder): Event {
   const signerPubkey = getPublicKey(signerSecretKey);

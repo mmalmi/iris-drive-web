@@ -60,6 +60,15 @@ describe('who can open an item', () => {
     expect(describeItemAccess(access).detail).not.toMatch(/anyone/i);
   });
 
+  it('shows the strongest active guest link on both the document and its shared folder', () => {
+    const reader = { ...link, guest: true, role: 'reader' } as const;
+    const editor = { ...link, guest: true } as const;
+    for (const path of [['Plans'], ['Plans', 'Notes.irisdoc']]) {
+      expect(itemAccess({ ...mine, path, records: [record({ join_links: [reader] })] })).toMatchObject({ kind: 'link' });
+      expect(itemAccess({ ...mine, path, records: [record({ join_links: [reader, editor] })] })).toMatchObject({ kind: 'link', editable: true });
+    }
+  });
+
   it('knows a folder someone shared with me', () => {
     const records = [record({ share_id: THEIR_SHARE, owner: 'someone-else', source: 'Team' })];
     expect(itemAccess({ scope: THEIR_SHARE, treeName: 'main', profileId: ME, path: ['a.txt'], records })?.kind).toBe('people');
