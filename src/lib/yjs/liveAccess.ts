@@ -101,9 +101,14 @@ function npubOf(pubkey: string): string | null {
   }
 }
 
-export function shareLiveAccess(folder: SharedFolder, deviceKey: string, deviceSecretKey: Uint8Array): LiveAccess | null {
+export function shareLiveAccess(folder: SharedFolder, deviceKey: string, deviceSecretKey: Uint8Array,
+  linkKeys: Uint8Array[] = [], guestWriters: string[] = []): LiveAccess | null {
   const projection = projectSharedFolderKeys(folder);
-  const secrets = epochSecrets('share', projection.secret_epochs, deviceKey, deviceSecretKey);
+  let secrets = epochSecrets('share', projection.secret_epochs, deviceKey, deviceSecretKey);
+  for (const key of linkKeys) {
+    if (secrets) break;
+    secrets = epochSecrets('share', projection.secret_epochs, getPublicKey(key), key);
+  }
   if (!secrets) return null;
   const profiles = shareParticipantProfiles(projection);
   const names = new Map(projectSharedFolderView(folder, [], deviceKey).members.map(member => [member.profile_id, member.display_name]));
@@ -117,6 +122,9 @@ export function shareLiveAccess(folder: SharedFolder, deviceKey: string, deviceS
       npub: profileId ? memberNpub(folder, profileId) : npubOf(key),
       canEdit: writers.has(key),
     });
+  }
+  for (const key of guestWriters) {
+    if (!devices.has(key)) devices.set(key, { id: key, name: 'Guest', npub: null, canEdit: true });
   }
   return { kind: 'share', secrets, devices };
 }

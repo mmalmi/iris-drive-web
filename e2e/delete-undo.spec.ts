@@ -1,3 +1,4 @@
+import { openWebPublishing } from './share-dialog.helpers';
 import { LinkType } from '@hashtree/core';
 // Deleting asks nothing and says what went, as Google Drive does, with Undo
 // available by button or keyboard: that puts it back with its contents and the
@@ -215,6 +216,7 @@ test.describe('deleting', () => {
 
     await page.locator('button[title="Share"]').filter({ visible: true }).first().click();
     await page.getByTestId('share-tab-people').click();
+    await openWebPublishing(page);
     await page.getByTestId('general-access-select').selectOption('link');
     await page.getByTestId('general-access-link').click();
     const link = await page.evaluate(() => navigator.clipboard.readText());

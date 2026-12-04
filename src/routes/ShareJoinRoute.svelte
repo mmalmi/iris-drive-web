@@ -1,8 +1,4 @@
 <script lang="ts">
-  /**
-   * Where a join link lands: ask to be added to the shared folder, wait until
-   * an admin's Drive has done it, then open the folder.
-   */
   import DriveSetup from '../components/DriveSetup.svelte';
   import { createDriveProfile, nostrStore } from '../nostr';
   import { sessionRestored } from '../nostr/store';
@@ -11,7 +7,7 @@
   import { parseShareJoinLink, type ShareJoinLink } from '../drive/shareJoinLink';
   import { joinedShare, requestToJoin, waitUntilJoined } from '../drive/shareJoin';
   import { PENDING_JOIN_KEY } from '../drive/sharePeople';
-  import { documentTitle } from '../lib/documentNames';
+  import { documentKind, documentTitle } from '../lib/documentNames';
 
   interface Props {
     payload: string;
@@ -28,6 +24,8 @@
   });
   let profileId = $derived(activeNostrIdentityRootScope($nostrStore));
   let name = $derived(link ? (link.doc ? documentTitle(link.doc) : link.name) : '');
+  let action = $derived(link?.comment ? 'comment' : link?.role === 'editor' ? 'edit'
+    : documentKind(link?.doc) === 'form' ? 'respond' : 'view');
   let waitingLong = $state(false);
   let error = $state('');
   let startingGuest = $state(false);
@@ -65,7 +63,7 @@
   $effect(() => {
     const target = link;
     if (!target || !profileId) return;
-    if (joinedShare(target, $acceptedShares)) {
+    if (target.v === 1 && joinedShare(target, $acceptedShares)) {
       // Opening a second guest link also registers that source of access with the issuer.
       if (target.guest) void requestToJoin(target).catch(() => {});
       openFolder(target);
@@ -74,10 +72,14 @@
     error = '';
     waitingLong = false;
     const slow = setTimeout(() => { waitingLong = true; }, 12_000);
-    const stop = waitUntilJoined(target, () => openFolder(target));
-    void requestToJoin(target).catch((cause) => {
-      error = cause instanceof Error ? cause.message : 'Could not ask to join';
+    const stop = waitUntilJoined(target, () => openFolder(target), () => {
+      error = 'This link is no longer available.';
     });
+    if (target.v === 1) {
+      void requestToJoin(target).catch((cause) => {
+        error = cause instanceof Error ? cause.message : 'Could not ask to join';
+      });
+    }
     return () => {
       clearTimeout(slow);
       stop();
@@ -100,9 +102,9 @@
   <div class="flex-1 flex-center p-6">
     <div class="w-full max-w-sm text-center space-y-4">
       <h1 class="text-xl font-semibold">“{name}” was shared with you</h1>
-      <p class="text-sm text-text-2">This link lets you {link.role === 'editor' ? 'edit' : 'view'} as a guest.</p>
+      <p class="text-sm text-text-2">This link lets you {action} as a guest.</p>
       <button class="btn-primary" data-testid="share-join-guest" disabled={startingGuest || !$sessionRestored} onclick={openAsGuest}>
-        {startingGuest ? 'Opening…' : 'Open as guest'}
+        {startingGuest ? 'Opening…' : action === 'respond' ? 'Open form' : 'Open as guest'}
       </button>
       {#if error}<p role="alert" class="text-sm text-danger">{error}</p>{/if}
       <div class="flex justify-center gap-4">
@@ -127,13 +129,13 @@
 {:else}
   <div class="flex-1 flex-center p-6" data-testid="share-join-waiting">
     <div class="max-w-sm text-center space-y-3">
-      <span class="i-lucide-loader-2 animate-spin text-3xl text-text-3 inline-block"></span>
-      <h1 class="text-xl font-semibold text-text-1">Opening “{name}”</h1>
+      {#if !error}<span class="i-lucide-loader-2 animate-spin text-3xl text-text-3 inline-block"></span>{/if}
+      <h1 class="text-xl font-semibold text-text-1">{error ? name : `Opening “${name}”`}</h1>
       {#if error}
         <p class="text-sm text-danger" data-testid="share-join-error">{error}</p>
       {:else if waitingLong}
         <p class="text-sm text-text-3" data-testid="share-join-slow">
-          You will be let in when the owner’s Drive is open. Keep this page open, or come back to this link later.
+          {link.v === 1 ? 'This older invitation needs the owner’s Drive online to add you.' : 'Waiting for a relay to deliver the shared item. You can reopen this link later.'}
         </p>
       {/if}
       {@render openNative()}

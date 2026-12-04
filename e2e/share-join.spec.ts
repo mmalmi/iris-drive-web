@@ -52,7 +52,7 @@ test.describe('sharing from the browser', () => {
     await expect(documentBody(page)).toContainText('Owner wrote this.', { timeout: 60_000 });
     // The owner sees which guest permission is active.
     await expect(page.getByTestId('access-badge')).toHaveAttribute('data-access', 'link');
-    await expect(page.getByTestId('access-badge')).toHaveAttribute('title', 'Anyone with the link can edit this. Shared with people, nobody has joined yet');
+    await expect(page.getByTestId('access-badge')).toHaveAttribute('title', 'Edit link active');
     await expect(page.getByTestId('access-badge')).toHaveText('Anyone with the link');
 
     const guestContext = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
@@ -82,15 +82,14 @@ test.describe('sharing from the browser', () => {
       await expectSaved(page);
       await expect(documentBody(guest)).toContainText('Still here.');
 
-      // Each sees who else can open it: the owner who joined and that the link lets more join, the guest that it is shared.
-      await expect(page.getByTestId('access-badge')).toHaveAttribute('title', 'Anyone with the link can edit this. Shared with 1 person', { timeout: 30_000 });
-      await expect(guest.getByTestId('access-badge')).toHaveAttribute('data-access', 'people');
-      await expect(guest.getByTestId('access-badge')).toContainText('Shared with 1');
-
-      // Both are listed for the owner, and the guest finds the folder again later.
+      // Link guests can see the active permission without appearing as named members.
+      for (const participant of [page, guest]) {
+        await expect(participant.getByTestId('access-badge')).toHaveAttribute('data-access', 'link');
+        await expect(participant.getByTestId('access-badge')).toHaveAttribute('title', /Edit link active/);
+      }
       await page.getByTestId('document-share').click();
-      await expect(page.getByTestId('share-people-member')).toHaveCount(2, { timeout: 30_000 });
-      await expect(page.getByTestId('share-people-list')).toContainText('Guest');
+      await expect(page.getByTestId('share-people-member')).toHaveCount(1, { timeout: 30_000 });
+      await expect(page.getByTestId('share-people-list')).not.toContainText('Guest');
       await page.screenshot({ path: testInfo.outputPath('people-list.png') });
       await page.keyboard.press('Escape');
 
@@ -214,8 +213,6 @@ test.describe('sharing from the browser', () => {
     await page.getByPlaceholder('Folder name...').press('Enter');
     await openListedFile(page, 'Trip');
     await page.locator('button[title="Share"]').filter({ visible: true }).first().click();
-    const link = await inviteLink(page);
-    await page.keyboard.press('Escape');
     const creator = await browser.newContext();
     const replacement = await browser.newContext();
     try {
@@ -226,9 +223,14 @@ test.describe('sharing from the browser', () => {
         .getByTestId('upload-files-input')
         .setInputFiles({ name: 'Notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Personal file') });
       await expect(guest.getByRole('link', { name: /^Notes.txt/ })).toBeVisible();
-      await guest.goto(onThisOrigin(guest, link));
+      await page.getByTestId('share-people-search').fill(owner.npub);
+      await page.getByTestId('share-people-result').first().click();
+      await expect(page.getByTestId('share-people-member')).toHaveCount(2, { timeout: 60_000 });
+      await page.keyboard.press('Escape');
+      await guest.goto(new URL('/#/shared-with-me', guest.url()).href);
+      await guest.getByTestId('shared-with-me-row').filter({ hasText: 'Trip' }).getByTestId('shared-with-me-open').click();
       await expect(guest.getByTestId('upload-files-input')).toBeAttached({ timeout: 90000 });
-      // The invite navigates into the shared folder after admission.
+      // Recovery on another device is tied to a named account.
       await guest.waitForFunction(
         async () => {
           const { parseRoute } = await import('/src/utils/route.ts');
@@ -366,7 +368,44 @@ test.describe('sharing from the browser', () => {
     }
   });
 
-  test('a guest who opens the link while the owner is away is let in when the owner comes back', async ({ page, browser, relayUrl }) => {
+  test('an invitation saved by an earlier release still admits a guest when its issuer returns', async ({ page, browser, relayUrl }) => {
+    await prepareFreshSession(page, relayUrl);
+    const owner = await createDriveProfile(page, 'Owner');
+    await createDocument(page, 'Minutes');
+    await typeInDocument(page, 'Agenda.');
+    await expectSaved(page);
+    const link = await page.evaluate(async () => {
+      const { shareFromDrive, joinLinkUrl } = await import('/src/drive/shareOwner.ts');
+      const { acceptedShares } = await import('/src/drive/shareLibrary.ts');
+      const { nostrStore } = await import('/src/nostr.ts');
+      const record = await shareFromDrive(['Minutes.irisdoc'], 'Minutes');
+      const key = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
+      const old = { v: 1 as const, guest: true as const, role: 'editor' as const, key, share_id: record.share_id,
+        name: 'Minutes', owner_profile_id: record.folder.owner_profile_id, admin: nostrStore.getState().pubkey! };
+      const previous = { ...record, join_links: [old] };
+      acceptedShares.update(records => records.map(item => item.share_id === record.share_id ? previous : item));
+      return joinLinkUrl(previous, 'editor', { version: 1, origin: window.location.origin })!;
+    });
+    await page.goto('about:blank');
+    await page.context().setOffline(true);
+    const guestContext = await browser.newContext();
+    try {
+      const guest = await guestContext.newPage();
+      await prepareFreshSession(guest, relayUrl);
+      await guest.goto(link);
+      await guest.getByTestId('share-join-guest').click();
+      await expect(guest.getByTestId('share-join-waiting')).toBeVisible();
+      await page.context().setOffline(false);
+      await page.goto(new URL('/#/' + owner.profileId + '/main', link).href);
+      await expect(documentBody(guest)).toContainText('Agenda.', { timeout: 60_000 });
+      await expect(documentBody(guest)).toHaveAttribute('contenteditable', 'true');
+    } finally {
+      await page.context().setOffline(false);
+      await guestContext.close();
+    }
+  });
+
+  test('a new editor opens and changes a document while its owner is offline', async ({ page, browser, relayUrl }) => {
     await prepareFreshSession(page, relayUrl);
     const owner = await createDriveProfile(page, 'Owner');
     await createDocument(page, 'Minutes');
@@ -378,8 +417,9 @@ test.describe('sharing from the browser', () => {
     await expect(page).toHaveURL(/\/main\/Minutes\.irisdoc$/);
     await flushPendingPublishes(page);
     const ownerOrigin = new URL(page.url()).origin;
-    // The owner closes Drive.
+    // Disconnect before the guest has seen the link.
     await page.goto('about:blank');
+    await page.context().setOffline(true);
 
     const guestContext = await browser.newContext();
     try {
@@ -387,16 +427,14 @@ test.describe('sharing from the browser', () => {
       await prepareFreshSession(guest, relayUrl);
       await createDriveProfile(guest, 'Guest');
       await guest.goto(onThisOrigin(guest, link));
-      await expect(guest.getByTestId('share-join-slow')).toBeVisible({ timeout: 40_000 });
-
-      // The owner opens Drive again, anywhere in it: the waiting guest gets in.
-      await page.goto(`${ownerOrigin}/#/${owner.profileId}/main`);
       await expect(guest).toHaveURL(/\/main\/Minutes\.irisdoc$/, { timeout: 90_000 });
       await expect(documentBody(guest)).toContainText('Agenda.', { timeout: 90_000 });
       await typeInDocument(guest, ' Guest item.');
       await expectSaved(guest);
 
-      // Opening the document from the owner's own Drive leads to the shared one.
+      await page.context().setOffline(false);
+      await page.goto(`${ownerOrigin}/#/${owner.profileId}/main`);
+      // The owner's private Drive opens the shared document.
       await page.getByTestId('document-entry').filter({ hasText: 'Minutes' }).first().dblclick();
       await expect(page).not.toHaveURL(new RegExp(`#/${owner.profileId}/`), { timeout: 30_000 });
       await expect(documentBody(page)).toContainText('Guest item.', { timeout: 90_000 });

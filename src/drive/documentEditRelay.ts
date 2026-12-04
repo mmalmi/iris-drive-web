@@ -1,26 +1,10 @@
-import { verifyEvent, type Event } from 'nostr-tools';
+import type { Event } from 'nostr-tools';
 import { getWorkerAdapter } from '../workerAdapter';
 import { getNostrRelayUrls } from '../nostr/client';
-import { whenRelaysHold } from '../lib/relayHolds';
 import { startBackoffPoll } from '../lib/backoffPoll';
 import { editFilter, readPolicy, type EditRoom } from './documentEditLink';
 
-/** The worker may return as soon as its durable outbox accepts an event. */
-export async function publishDocumentEditEvent(event: Event): Promise<void> {
-  const receipt = await getWorkerAdapter()?.publish(event);
-  if (receipt?.remoteAccepted) return;
-  if (!receipt?.queued) throw new Error('Could not send the document change');
-  await new Promise<void>((resolve, reject) => {
-    const stop = whenRelaysHold({ ids: [event.id] }, observed => observed.id === event.id && verifyEvent(observed), () => {
-      clearTimeout(timeout);
-      resolve();
-    });
-    const timeout = setTimeout(() => {
-      stop();
-      reject(new Error('Waiting for the document change to reach a relay'));
-    }, 15_000);
-  });
-}
+export { publishConfirmedEvent as publishDocumentEditEvent } from '../lib/relayHolds';
 
 /** Read the grant and all of its owner's restrictions from the same relay.
  * An unrelated source that is offline cannot prevent an available relay from answering. */

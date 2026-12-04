@@ -5,7 +5,9 @@
 import type { TreeVisibility } from '@hashtree/core';
 import { isDocumentFolderName } from '../lib/documentNames';
 import { projectSharedFolderKeys } from './protocolShareSnapshot';
-import { shareMembers } from './protocolShareAccess';
+import { guestGrants, isGuestGrant, type GuestRole } from './guestLinkProtocol';
+import { shareMembers, sharedFolderAppKeyWriteAuthorization } from './protocolShareAccess';
+import { activeGuestLinks } from './shareJoinLink';
 import type { NostrIdentityId } from './protocolTypes';
 import type { AcceptedShareRecord } from './shareLibrary';
 import { ownDrivePathInShare, ownedShareAtPath } from './sharePeople';
@@ -28,9 +30,9 @@ export type ItemAccess =
   /** People who were added or joined, and nobody else. */
   | ({ kind: 'people' } & SharedWithPeople)
   /** Anyone who has the link can open it; `shared` when people were also added, who may edit it. */
-  | { kind: 'link'; editable?: boolean; shared?: SharedWithPeople }
+  | { kind: 'link'; editable?: boolean; roles?: GuestRole[]; permission?: GuestRole; shared?: SharedWithPeople }
   /** Anyone can find and open it; `shared` as for a link. */
-  | { kind: 'public'; shared?: SharedWithPeople };
+  | { kind: 'public'; permission?: GuestRole; shared?: SharedWithPeople };
 
 export interface ItemAccessOptions {
   /** The Drive, shared folder or account the route is in. */
@@ -60,7 +62,7 @@ function sharedAccess(record: AcceptedShareRecord): PeopleAccess {
     }
     const access = record.folder.access;
     for (const grant of access?.grants ?? []) {
-      if (grant.status !== 'active' || grant.target.type !== 'pubkey') continue;
+      if (grant.status !== 'active' || grant.target.type !== 'pubkey' || isGuestGrant(grant)) continue;
       const key = grant.target.pubkey;
       if (access?.tombstones?.[key]) continue;
       const profile = access?.devices?.[key]?.profile_id;
@@ -96,21 +98,33 @@ export function createItemAccessLookup(
 ): (path: string[]) => ItemAccess | null {
   const { scope, treeName, profileId, records } = base;
   const links = base.linkShares ?? [];
-  const cache = new Map<AcceptedShareRecord, PeopleAccess>();
-  const accessForShare = (record: AcceptedShareRecord): PeopleAccess => {
-    const cached = cache.get(record);
-    if (cached) return cached;
-    const next = sharedAccess(record);
-    cache.set(record, next);
-    return next;
+  const shareDetails = (record: AcceptedShareRecord) => {
+    const guestLinks = record.join_links?.filter(link => link.v === 1 && link.guest);
+    const roles = [...new Set(guestGrants(record.folder).values())];
+    const role = roles.includes('editor') || guestLinks?.some(link => link.role === 'editor') ? 'editor' as const
+      : roles.length || guestLinks?.length ? 'reader' as const : undefined;
+    const held = profileId === record.folder.owner_profile_id ? [] : activeGuestLinks(record);
+    let permission: GuestRole | undefined;
+    if (held.length) {
+      const canEdit = held.some(link => link.role === 'editor') || (base.appKeyPubkey
+        && sharedFolderAppKeyWriteAuthorization(record.folder, base.appKeyPubkey) === 'authorized');
+      permission = canEdit ? 'editor' : held.some(link => link.comment) ? 'commenter' : 'reader';
+    }
+    return { people: sharedAccess(record), roles, role, permission };
   };
+  const cache = new Map<AcceptedShareRecord, ReturnType<typeof shareDetails>>();
   const atPath = (record: AcceptedShareRecord, inner: string[], profile: string) => {
-    const people = accessForShare(record);
-    const directDocument = inner.length === 1 && isDocumentFolderName(inner[0]) && record.folder.source_path?.split('/').at(-1) === inner[0];
+    let details = cache.get(record);
+    if (!details) {
+      details = shareDetails(record);
+      cache.set(record, details);
+    }
+    const { people, roles, role, permission } = details;
+    const directDocument = inner.length === 1 && (record.root_item === inner[0] || (isDocumentFolderName(inner[0]) && record.folder.source_path?.split('/').at(-1) === inner[0]));
     const access = inner.length && !directDocument ? { ...people, inherited: true } : people;
-    const guestLinks = record.join_links?.filter(link => link.guest);
-    const guestRole = guestLinks?.find(link => link.role === 'editor')?.role ?? guestLinks?.[0]?.role;
-    return withLink(access, shareLinkCovering(record, inner, profile, links), guestRole);
+    const visible = withLink(access, shareLinkCovering(record, inner, profile, links), role);
+    if (visible.kind !== 'link' && visible.kind !== 'public') return visible;
+    return { ...visible, ...(visible.kind === 'link' && roles.length ? { roles } : {}), ...(permission && { permission }) };
   };
   const joined = profileId && treeName === 'main' && scope && scope !== profileId
     ? records.find((record) => record.share_id === scope && record.local_profile_id === profileId)
@@ -153,6 +167,7 @@ export function describeItemAccess(access: ItemAccess): { label: string; detail:
     ...invite(shared),
   ];
   const alsoShared = (shared?: SharedWithPeople) => shared ? sharedDetails(shared, true) : [];
+  const permission = (role?: GuestRole) => role ? [{ reader: 'You can view', commenter: 'You can comment', editor: 'You can edit' }[role]] : [];
   switch (access.kind) {
     case 'private':
       return { label: 'Private', detail: 'Only you can open this', icon: 'i-lucide-lock' };
@@ -165,10 +180,14 @@ export function describeItemAccess(access: ItemAccess): { label: string; detail:
     case 'link':
       return {
         label: 'Anyone with the link',
-        detail: [access.editable ? 'Anyone with the link can edit this' : 'Anyone with the link can view this', ...alsoShared(access.shared)].join('. '),
+        detail: access.roles?.length
+          ? [...(['reader', 'commenter', 'editor'] as const).filter(role => access.roles!.includes(role)).map(role =>
+            ({ reader: 'View link active', commenter: 'Comment link active', editor: 'Edit link active' })[role]),
+            ...(access.shared?.people || access.shared?.unknownRecipients || access.shared?.inherited ? alsoShared(access.shared) : []), ...permission(access.permission)].join('. ')
+          : [access.editable ? 'Anyone with the link can edit this' : 'Anyone with the link can view this', ...alsoShared(access.shared)].join('. '),
         icon: 'i-lucide-link',
       };
     case 'public':
-      return { label: 'Public', detail: ['Anyone can find and open this', ...alsoShared(access.shared)].join('. '), icon: 'i-lucide-globe' };
+      return { label: 'Public', detail: ['Anyone can find and open this', ...alsoShared(access.shared), ...permission(access.permission)].join('. '), icon: 'i-lucide-globe' };
   }
 }

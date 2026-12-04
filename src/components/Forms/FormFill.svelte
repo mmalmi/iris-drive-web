@@ -7,6 +7,9 @@
    */
   import { nostrStore } from '../../nostr';
   import { encrypt } from '../../nostr/auth';
+  import { acceptedShares } from '../../drive/shareLibrary';
+  import { encodeShareJoinLink } from '../../drive/shareJoinLink';
+  import { routeStore } from '../../stores/route';
   import { PENDING_OPEN_KEY } from '../../drive/sharePeople';
   import { Name } from '../User';
   import { onDestroy } from 'svelte';
@@ -35,13 +38,14 @@
 
   let missing = $derived(new Set(missingAnswers(form, answers)));
   let anyRequired = $derived(form.questions.some((question) => question.required));
-  let me = $derived($nostrStore.isLoggedIn ? $nostrStore.pubkey : null);
+  let account = $derived($accountsStore.accounts.find(account => account.pubkey === $nostrStore.pubkey));
+  let me = $derived($nostrStore.isLoggedIn && !account?.guest ? $nostrStore.pubkey : null);
   let needsSignIn = $derived(form.who === 'network' && !me);
 
   function sender(): Sender | null {
     if (form.who === 'anyone') return anonymousSender();
     const pubkey = nostrStore.getState().pubkey;
-    if (!pubkey) return null;
+    if (!me || !pubkey) return null;
     return { pubkey, encrypt: (plaintext, recipient) => encrypt(recipient, plaintext) };
   }
 
@@ -100,7 +104,11 @@
 
   function signIn(): void {
     try {
-      sessionStorage.setItem(PENDING_OPEN_KEY, window.location.hash.replace(/^#/, ''));
+      const share = $acceptedShares.find(record => record.share_id === $routeStore.npub &&
+        record.local_profile_id === activeNostrIdentityRootScope($nostrStore));
+      const link = share?.opened_links?.find(item => item.v === 2 && item.role === 'reader');
+      const hash = link ? new URL(encodeShareJoinLink({ ...link, doc: $routeStore.path.at(-1) }, location.origin)).hash : location.hash;
+      sessionStorage.setItem(PENDING_OPEN_KEY, hash.replace(/^#/, ''));
     } catch {
       // The form can be opened again after signing in.
     }

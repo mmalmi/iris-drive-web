@@ -3,6 +3,7 @@
    * Comments Panel - Sidebar showing comment threads
    * Similar to Google Docs comments sidebar
    */
+  import type { Snippet } from 'svelte';
   import type { CommentsStore } from '../../lib/comments';
   import type { CommentsState } from '../../lib/comments/types';
   import { Avatar, Name } from '../User';
@@ -10,12 +11,13 @@
 
   interface Props {
     commentsStore: CommentsStore;
+    sharedThreads?: Snippet;
     userNpub: string | null;
     onClickThread?: (threadId: string) => void;
     onDeleteThread?: (threadId: string) => void;
   }
 
-  let { commentsStore, userNpub, onClickThread, onDeleteThread }: Props = $props();
+  let { commentsStore, sharedThreads, userNpub, onClickThread, onDeleteThread }: Props = $props();
 
   // Close panel on Escape key
   $effect(() => {
@@ -147,7 +149,8 @@
 
   <!-- Comments list -->
   <div class="flex-1 overflow-y-auto">
-    {#if threads.length === 0}
+    {@render sharedThreads?.()}
+    {#if !sharedThreads && threads.length === 0}
       <div class="p-4 text-center text-text-3 text-sm">
         <span class="i-lucide-message-square-plus text-2xl mb-2 block opacity-50"></span>
         No comments yet.<br />

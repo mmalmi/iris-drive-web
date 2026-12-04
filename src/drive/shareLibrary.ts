@@ -12,7 +12,8 @@ import {
   type SharedFolderView,
 } from './protocol';
 import type { GuestAccess } from './shareGuestAccess';
-import type { ShareJoinLink } from './shareJoinLink';
+import { activeGuestLinks, shareJoinLinkPubkey, type ShareJoinLink } from './shareJoinLink';
+import { shareKeyStatusLabel, shareRoleLabel, shareRootWriteAuthorizationLabel } from './protocolShareBase';
 
 const STORAGE_KEY = 'iris-drive.accepted-shares.v1';
 
@@ -25,6 +26,10 @@ export interface AcceptedShareRecord {
   shortcuts: ShareShortcut[];
   /** Links this device has handed out that let their holders join the folder. */
   join_links?: ShareJoinLink[];
+  /** Private bearer credentials opened by this local profile. */
+  opened_links?: ShareJoinLink[];
+  pending_link?: { mode: string; key: string; removing?: true };
+  root_item?: string;
   /** The issuing device's record of member permissions supplied by guest links. */
   guest_access?: Record<string, GuestAccess>;
   /** First authenticated roster event for each joined profile, retained across link rotation. */
@@ -116,10 +121,29 @@ export function projectAcceptedShareViews(records: AcceptedShareRecord[], appKey
   return records
     .map((record) => {
       const localAppKey = appKeyPubkey ?? localAppKeyForShare(record.folder, record.local_profile_id) ?? '';
+      const view = projectSharedFolderView(record.folder, record.shortcuts, localAppKey);
+      if (record.opened_links?.length && !view.can_admin) {
+        const links = activeGuestLinks(record);
+        const epoch = record.folder.access?.key_epochs?.[String(view.current_key_epoch)];
+        if (links.some(link => epoch?.wrapped_secrets?.[shareJoinLinkPubkey(link)])) {
+          view.key_status = 'available';
+          view.has_current_key_wrap = true;
+          view.key_unavailable = false;
+          view.can_write ||= links.some(link => link.role === 'editor');
+          view.local_role = view.can_write ? 'editor' : 'reader';
+          view.can_comment = links.some(link => link.comment);
+          view.local_role_label = !view.can_write && view.can_comment ? 'Commenter' : shareRoleLabel(view.local_role);
+          view.write_authorization = view.can_write ? 'authorized' : 'insufficient_share_role';
+          view.write_authorization_label = shareRootWriteAuthorizationLabel(view.write_authorization);
+        } else if (!links.length && view.key_status === 'not_a_recipient') {
+          view.key_status = 'revoked';
+        }
+        view.key_status_label = shareKeyStatusLabel(view.key_status);
+      }
       return {
         ...record,
         local_app_key_pubkey: localAppKey,
-        view: projectSharedFolderView(record.folder, record.shortcuts, localAppKey),
+        view,
       };
     })
     .sort((a, b) => (
@@ -174,6 +198,11 @@ export function upsertAcceptedShare(
     ...incoming,
     folder: keepExistingFolder ? existing.folder : incoming.folder,
     shortcuts: ownerChanged ? incoming.shortcuts : (existing?.shortcuts ?? incoming.shortcuts),
+    pending_link: Object.hasOwn(incoming, 'pending_link') || ownerChanged ? incoming.pending_link : existing?.pending_link,
+    root_item: incoming.root_item ?? (ownerChanged ? undefined : existing?.root_item),
+    opened_links: incoming.opened_links || existing?.opened_links
+      ? [...new Map([...(ownerChanged ? [] : existing?.opened_links ?? []), ...(incoming.opened_links ?? [])]
+          .map(link => [link.key, link])).values()] : undefined,
     join_roster_origins: incoming.join_roster_origins ?? (ownerChanged ? undefined : existing?.join_roster_origins),
     guest_access: incoming.guest_access ?? (ownerChanged ? undefined : existing?.guest_access),
     ...((incoming.join_links ?? (ownerChanged ? undefined : existing?.join_links))
@@ -265,6 +294,9 @@ function normalizeAcceptedShareRecord(value: unknown): AcceptedShareRecord | nul
     shortcuts: Array.isArray(record.shortcuts) ? record.shortcuts.filter(isShareShortcut) : [],
     ...(record.join_roster_origins ? { join_roster_origins: record.join_roster_origins } : {}),
     ...(record.guest_access ? { guest_access: record.guest_access } : {}),
+    ...(typeof record.root_item === 'string' && { root_item: record.root_item }),
+    ...(record.pending_link && { pending_link: record.pending_link }),
+    ...(Array.isArray(record.opened_links) ? { opened_links: record.opened_links } : {}),
     ...(Array.isArray(record.join_links) ? { join_links: record.join_links } : {}),
   };
 }

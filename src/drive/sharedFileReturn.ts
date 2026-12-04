@@ -26,6 +26,9 @@ import {
   fileRevision,
   openReturnNote,
   readFileOwner,
+  parseOwnership,
+  storedReceipt,
+  ownGuestReturn,
   requestFileReturn,
   returnNotes,
   type Signed,
@@ -95,6 +98,18 @@ export async function removeSharedFiles(
         const entry = await resolveEntry(tree, root, path);
         if (!entry) throw new Error('The selection changed before it could be removed');
         checkEntry?.(entry);
+        // Guest devices have no public profile binding. The uploading device can
+        // prove its own claim and save a private recovery copy without messaging peers.
+        if (!share.directWriters.includes(getPublicKey(key))) {
+          const own = entry.type === LinkType.Blob && entry.cid.key && parseOwnership(entry.meta?.[OWNER_META]);
+          if (own && own.value.share === scope && own.value.owner === account && own.event.pubkey === getPublicKey(key)) {
+            const pending = ownGuestReturn(share.record.folder, path, entry, account, own.event.pubkey);
+            requests.push({ path, entry, request: pending?.event ?? requestFileReturn(own, entry.cid, path, key, seen) });
+            continue;
+          }
+          if (entry.type === LinkType.Dir) throw new Error(sharedDirectoryRemovalMessage(name));
+          throw new Error(`The uploader must remove “${name}” so their recovery copy is saved.`);
+        }
         const claim = readFileOwner(entry, share.record.folder);
         if (!claim) {
           if (entry.type === LinkType.Dir) throw new Error(sharedDirectoryRemovalMessage(name));
@@ -229,14 +244,19 @@ async function processJob(job: Job & { event: Event }, sessionKey: string) {
     return now;
   };
   const { share, facets } = context();
-  if (!facets[request.event.pubkey]?.capabilities?.can_write_roots) return true;
+  const ownGuest = job.outgoing && request.event.pubkey === sessionKey && request.value.owner === job.account
+    && !share.directWriters.includes(sessionKey) && share.canWrite;
+  if (!ownGuest && !facets[request.event.pubkey]?.capabilities?.can_write_roots) return true;
   if (job.outgoing && request.event.pubkey !== sessionKey) return false;
   if (note?.phase === 'request' && owner !== job.account) return true;
   if (note?.phase === 'stored' && (!share.canWrite || facets[job.event.pubkey]?.profile_id !== owner)) return true;
   const tree = getTree();
   const getPending = async (root: CID) => {
     const entry = await resolveEntry(tree, root, path);
-    return entry && currentReturn(context().share.record.folder, path, entry, request.event.id) ? entry : null;
+    if (!entry) return null;
+    const folder = context().share.record.folder;
+    const pending = ownGuest ? ownGuestReturn(folder, path, entry, job.account, sessionKey) : currentReturn(folder, path, entry);
+    return pending?.event.id === request.event.id ? entry : null;
   };
   const root = getTreeRootSync(shareId, 'main') ?? (await waitForTreeRoot(shareId, 'main', 5000));
   if (!root) return false;
@@ -244,6 +264,19 @@ async function processJob(job: Job & { event: Event }, sessionKey: string) {
   if (!entry) {
     const finished = await tree.resolvePath(root, ['.hashtree', 'file-returns-v1', request.event.id + '.json']);
     return !!finished;
+  }
+  if (ownGuest) {
+    const check = () => {
+      if (!context().share.canWrite) throw new Error('Shared folder access changed');
+    };
+    await storeForOwner(job.account, entry, request, check, true);
+    const claim = parseOwnership(entry.meta?.[OWNER_META])!;
+    const marker = { v: 1 as const, claim: claim.event, request: request.event, receipt: storedReceipt(request, key) };
+    await changeDriveRoot(shareId, 'main', async (current) => {
+      check();
+      return await getPending(current) ? finishFileReturn(tree, current, path, marker) : null;
+    }, { verifyRestore: true });
+    return true;
   }
   if (job.outgoing) {
     const recipients = Object.keys(facets).filter((pub) => facets[pub].profile_id === owner);
@@ -269,7 +302,7 @@ async function processJob(job: Job & { event: Event }, sessionKey: string) {
     const current = getTreeRootSync(shareId, 'main');
     if (!current || !(await getPending(current))) return false;
     verifyOwner();
-    for (const message of returnNotes(request, 'stored', key, context().share.writers)) await publishEvent(message);
+    for (const message of returnNotes(request, 'stored', key, context().share.directWriters)) await publishEvent(message);
     return true;
   }
   if (!note?.receipt) return true;

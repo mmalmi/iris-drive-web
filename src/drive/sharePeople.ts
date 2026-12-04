@@ -15,7 +15,7 @@ export type SharePeopleTarget =
    * A shared folder, optionally opened at one of its documents: `doc` is its
    * name, `docPath` its path inside the shared folder.
    */
-  | { kind: 'share'; shareId: NostrIdentityId; doc?: string; docPath?: string[] };
+  | { kind: 'share'; shareId: NostrIdentityId; doc?: string; docPath?: string[]; inside?: string[] };
 
 /** Shared directories have no individual file-owner receipt that could recover the whole directory. */
 export function sharedDirectoryRemovalMessage(name: string): string {
@@ -39,7 +39,7 @@ export function ownedShareAtPath(
     const rest = path.slice(sourceParts.length);
     const sourceName = sourceParts[sourceParts.length - 1]!;
     // A shared document keeps its own name inside the shared folder.
-    return { record, rest: isDocumentFolderName(sourceName) ? [sourceName, ...rest] : rest };
+    return { record, rest: (record.root_item || isDocumentFolderName(sourceName)) ? [sourceName, ...rest] : rest };
   }
   return null;
 }
@@ -54,7 +54,7 @@ export function ownDrivePathInShare(record: AcceptedShareRecord, inner: string[]
   if (record.folder.owner_profile_id !== record.local_profile_id || !source) return null;
   const sourceParts = source.split('/');
   const sourceName = sourceParts[sourceParts.length - 1]!;
-  if (!isDocumentFolderName(sourceName)) return [...sourceParts, ...inner];
+  if (!record.root_item && !isDocumentFolderName(sourceName)) return [...sourceParts, ...inner];
   // A shared document is in the shared folder under its own name.
   if (inner.length === 0) return sourceParts;
   return inner[0] === sourceName ? [...sourceParts.slice(0, -1), ...inner] : null;
@@ -87,7 +87,7 @@ export function sharePeopleTarget(options: {
   const inShare = (shareId: NostrIdentityId, inner: string[]): SharePeopleTarget => {
     const docIndex = inner.findIndex((part) => isDocumentFolderName(part));
     return docIndex < 0
-      ? { kind: 'share', shareId }
+      ? { kind: 'share', shareId, ...(inner.length ? { inside: inner } : {}) }
       : { kind: 'share', shareId, doc: inner[docIndex]!, docPath: inner.slice(0, docIndex + 1) };
   };
   if (scope !== profileId) {

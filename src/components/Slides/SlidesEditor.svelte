@@ -7,6 +7,10 @@
    */
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import * as Y from 'yjs';
+  import SharedCommentThreads from '../Comments/SharedCommentThreads.svelte';
+  import SidePanel from '../Sheets/SidePanel.svelte';
+  import { sharedCommentSpace } from '../../drive/sharedComments';
+  import type { CommentAnchor } from '../../drive/guestCommentProtocol';
   import DocumentHeader from '../Viewer/DocumentHeader.svelte';
   import { DriveDocument } from '../../lib/yjs';
   import { SlidesEditorState } from '../../lib/slides/editorState.svelte';
@@ -50,6 +54,24 @@
   const { onCopy, onCut, onPaste, onBlur, menuCopy, menuPaste } = clipboard;
 
   let canEdit = $derived(!!shown?.canEdit);
+  let commentsOpen = $state(false);
+  function commentAnchor(): CommentAnchor | undefined {
+    if (!editorState?.current) return;
+    let index = editorState.currentIndex;
+    if (narrow && !canEdit) {
+      const slides = [...(root?.querySelectorAll('[data-slide-anchor]') ?? [])];
+      const viewport = slides[0]?.parentElement?.getBoundingClientRect();
+      const visible = viewport && slides.findIndex(slide => slide.getBoundingClientRect().bottom > viewport.top + 16);
+      if (visible !== undefined && visible >= 0) index = visible;
+    }
+    return { kind: 'slide', slide: editorState.slides[index].id, label: `Slide ${index + 1}`, ...(editorState.selection[0] && { element: editorState.selection[0] }) };
+  }
+  function goToComment(anchor: CommentAnchor) {
+    if (anchor.kind !== 'slide' || !editorState?.slides.some(s => s.id === anchor.slide)) return;
+    editorState.goTo(anchor.slide);
+    if (anchor.element && editorState.current?.elements.some(e => e.id === anchor.element)) editorState.select([anchor.element]);
+    root?.querySelector(`[data-slide-anchor="${CSS.escape(anchor.slide)}"]`)?.scrollIntoView({ block: 'center' });
+  }
   /** Someone who may only view reads the speaker notes once they ask for them. */
   let viewerNotesShown = $state(false);
   let deckHasNotes = $derived.by(() => {
@@ -480,7 +502,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-  class="flex-1 flex flex-col min-h-0 bg-surface-0"
+  class="relative flex-1 flex flex-col min-h-0 bg-surface-0"
   data-testid="document-editor"
   bind:this={root}
   ondragover={event => {
@@ -490,6 +512,9 @@
 >
   <DocumentHeader {drive} editorMenu>
     {#if editorState && editorState.slides.length > 0 && !presenterWindow && !versionState}
+      {#if $sharedCommentSpace}
+        <button onclick={() => commentsOpen = !commentsOpen} class="btn-circle btn-ghost" title="Comments" aria-label="Comments" aria-expanded={commentsOpen} data-testid="slides-comments"><span class="i-lucide-message-square text-base"></span></button>
+      {/if}
       <button onclick={present} class="btn-ghost flex items-center gap-1.5 max-sm:px-2.5" title="Present" aria-label="Present" data-testid="present">
         <span class="i-lucide-play text-sm"></span><span class="max-sm:hidden">Present</span>
       </button>
@@ -613,6 +638,9 @@
     {/if}
     </div>
 
+    {#if commentsOpen && $sharedCommentSpace && !versionState && !editorState.presenting}
+      <SidePanel title="Comments" onclose={() => commentsOpen = false}><SharedCommentThreads getAnchor={commentAnchor} goTo={goToComment} /></SidePanel>
+    {/if}
     {#if editorState.presenting}
       {#await presentViewLoaded() then { default: PresentView }}
       <PresentView

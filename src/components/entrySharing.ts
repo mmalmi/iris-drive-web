@@ -22,16 +22,31 @@ function location(path: string[]) {
 export async function copyEntryLinks(items: { entry: TreeEntry; href: string }[], parent: string[]): Promise<void> {
   const route = get(routeStore);
   const base = window.location.origin + window.location.pathname;
-  const links = items.map(({ entry, href }) => {
-    const where = location([...parent, entry.name]);
-    const target = route.isPermalink ? null : linkTargetAt(where);
-    return (target && linkOpening(target, where.profileId, where.records, get(linkShares))) ?? base + href;
-  });
   try {
+    const links = await Promise.all(items.map(async ({ entry, href }) => {
+      const where = location([...parent, entry.name]);
+      if (!route.isPermalink) {
+        const people = sharePeopleTarget(where);
+        if (people?.kind === 'share') {
+          const record = where.records.find(item => item.share_id === people.shareId && item.local_profile_id === where.profileId);
+          const inner = people.docPath ?? people.inside ?? [];
+          const direct = !inner.length || (inner.length === 1 && record?.root_item === inner[0]);
+          if (record && direct && record.join_links?.some(link => link.v === 2 && link.role === 'reader' && !link.comment)) {
+            const { joinLinkUrl } = await import('../drive/shareOwner');
+            const viewer = joinLinkUrl(record, 'reader');
+            if (viewer) return viewer;
+          }
+        }
+        const target = linkTargetAt(where);
+        const published = target && linkOpening(target, where.profileId, where.records, get(linkShares));
+        if (published) return published;
+      }
+      return base + href;
+    }));
     await navigator.clipboard.writeText(links.join('\n'));
     toast.success(links.length === 1 ? 'Link copied' : `${links.length} links copied`);
   } catch {
-    toast.error(links.length === 1 ? 'Could not copy the link' : 'Could not copy the links');
+    toast.error(items.length === 1 ? 'Could not copy the link' : 'Could not copy the links');
   }
 }
 
@@ -46,7 +61,7 @@ export function shareEntry(entry: TreeEntry, href: string, parent: string[], can
     routeScope: route.npub,
     isPermalink: route.isPermalink,
   });
-  const people = isDir && canEdit && !route.isPermalink ? sharePeopleTarget(where) : null;
+  const people = canEdit && !route.isPermalink ? sharePeopleTarget(where) : null;
   const general = !isDir && !route.isPermalink ? linkTargetAt(where) : null;
   if (primary) openShareModal(primary.url, secondary?.url ?? null, people, true, general);
 }

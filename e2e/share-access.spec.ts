@@ -51,7 +51,7 @@ test.describe('access to shared folders', () => {
     const badge = page.getByTestId('access-badge');
     await expect(badge).toHaveAttribute('data-access', 'link');
     await expect(badge).toHaveText('Anyone with the link');
-    await expect(badge).toHaveAttribute('title', /can edit this/);
+    await expect(badge).toHaveAttribute('title', /Edit link active/);
 
     const visitorContext = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
     try {

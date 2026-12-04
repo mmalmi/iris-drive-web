@@ -1,5 +1,9 @@
 <script lang="ts">
   import type { Editor } from '@tiptap/core';
+  import { sharedCommentSpace } from '../../drive/sharedComments';
+  import { documentCommentAnchor, goToDocumentComment } from '../../lib/comments/sharedDocumentAnchor';
+  import type { CommentAnchor } from '../../drive/guestCommentProtocol';
+  import SharedCommentThreads from '../Comments/SharedCommentThreads.svelte';
   import type { CommentsStore } from '../../lib/comments';
   import type { CommentsState } from '../../lib/comments/types';
   import { AddCommentModal, CommentsPanel } from '../Comments';
@@ -75,6 +79,19 @@
   }: Props = $props();
 
   let canEdit = $derived(drive.canEdit);
+  let selection: CommentAnchor | undefined;
+  $effect(() => {
+    const current = editor;
+    if (!current || !$sharedCommentSpace || !editorElement) return;
+    const element = editorElement;
+    selection = undefined;
+    const capture = () => {
+      const native = document.getSelection();
+      if (native?.anchorNode && element.contains(native.anchorNode)) selection = documentCommentAnchor(current);
+    };
+    document.addEventListener('selectionchange', capture);
+    return () => document.removeEventListener('selectionchange', capture);
+  });
   let loading = $derived(drive.loading);
   let missing = $derived(drive.missing);
   let previewing = $derived(!!drive.preview);
@@ -105,10 +122,14 @@
   }
 </script>
 
+{#snippet sharedThreads()}
+  <SharedCommentThreads getAnchor={() => selection ?? (editor && documentCommentAnchor(editor))} goTo={anchor => editor && goToDocumentComment(editor, anchor)} />
+{/snippet}
+
 <div class="flex-1 flex flex-col min-h-0 bg-surface-0" data-testid="document-editor">
   <DocumentHeader {drive}>
-    {#if !canEdit && commentsStore && commentsState.threads.size > 0}
-      <button onclick={onToggleCommentsPanel} class="btn-circle btn-ghost" title="Comments" aria-label="Comments">
+    {#if !canEdit && commentsStore && !previewing && (commentsState.threads.size > 0 || $sharedCommentSpace)}
+      <button onclick={onToggleCommentsPanel} class="btn-circle btn-ghost" title="Comments" aria-label="Comments" data-testid="document-comments-toggle">
         <span class="i-lucide-message-square text-base"></span>
       </button>
     {/if}
@@ -125,7 +146,7 @@
       {userNpub}
       commentsCount={commentsState.threads.size}
       commentsPanelOpen={commentsState.panelOpen}
-      onAddComment={onAddComment}
+      onAddComment={$sharedCommentSpace ? () => commentsStore?.setPanelOpen(true) : onAddComment}
       onToggleCommentsPanel={onToggleCommentsPanel}
       onImageUpload={() => imageFileInput?.click()}
       onLink={() => { linkEditing = true; }}
@@ -171,6 +192,7 @@
           userNpub={canEdit ? userNpub : null}
           onClickThread={onClickThread}
           onDeleteThread={onDeleteThread}
+          sharedThreads={$sharedCommentSpace && !previewing ? sharedThreads : undefined}
         />
       </div>
     {/if}

@@ -1,4 +1,6 @@
 import { applyShareAccessEvent } from '../drive/shareUpdates';
+import { subscribeToDriveAddresses } from './driveRootSubscription';
+import { verifiedGuestHead } from '../drive/guestRooms';
 import { acceptedShares } from '../drive/shareLibrary';
 import { activeShareScope } from '../drive/shareScope';
 import { get } from 'svelte/store';
@@ -11,7 +13,6 @@ import {
   startDriveRootBackfillPoll, stopDriveRootBackfillPoll, stopOpenBackfill,
 } from './driveRootBackfill';
 import {
-  driveRootDTag,
   KIND_DRIVE_ROOT,
   parseDriveRootEventForDevice,
   projectNostrIdentityRoster,
@@ -34,7 +35,6 @@ import { shouldWaitForLinkVisibleMetadata } from '../lib/treeRootRoutePolicy';
 import {
   getCurrentNostrIdentitySession,
   getSecretKey,
-  nostr,
   useNostrStore,
   type NostrState,
 } from '../nostr';
@@ -231,14 +231,22 @@ function syncDriveRootAuthorization(
   return { authorization, changed, projectionChanged };
 }
 
-function applyDriveRootEvent(
+export function applyDriveRootEvent(
   key: string,
   rootScopeId: string,
   driveId: string,
   event: NostrToolsEvent,
-  options: { rebuild?: boolean } = {},
+  options: { rebuild?: boolean; guestEnvelope?: boolean } = {},
 ): boolean {
-  if (rootScopeId !== getCurrentNostrIdentitySession()?.profileId && applyShareAccessEvent(rootScopeId, event)) {
+  const share = driveId === 'main' && rootScopeId !== getCurrentNostrIdentitySession()?.profileId ? activeShareScope(rootScopeId) : null;
+  if (share && !options.guestEnvelope) {
+    const room = share.rooms.find(item => event.tags[0]?.[0] === 'd' && event.tags[0]?.[1] === item.topic);
+    if (room) {
+      const proof = verifiedGuestHead(room, share.record.folder, event);
+      return proof?.root ? applyDriveRootEvent(key, rootScopeId, driveId, proof.root, { ...options, guestEnvelope: true }) : false;
+    }
+  }
+  if (!options.guestEnvelope && rootScopeId !== getCurrentNostrIdentitySession()?.profileId && applyShareAccessEvent(rootScopeId, event)) {
     const { changed } = syncDriveRootAuthorization(key, rootScopeId, driveId);
     scheduleDriveRootProjection(key, rootScopeId, driveId);
     // New writers: ask for their roots, which the live subscription passed over before.
@@ -257,7 +265,7 @@ function applyDriveRootEvent(
     driveId,
   );
   if (!authorization.active) return false;
-  if (!authorization.appKeys.has(event.pubkey)) {
+  if (!authorization.appKeys.has(event.pubkey) || (share && !options.guestEnvelope && !share.directWriters.includes(event.pubkey))) {
     console.warn('[treeRoot] Ignoring Drive root from unauthorized AppKey');
     if (options.rebuild !== false && (changed || projectionChanged)) {
       scheduleDriveRootProjection(key, rootScopeId, driveId);
@@ -267,7 +275,7 @@ function applyDriveRootEvent(
 
   let parsed;
   try {
-    parsed = parseDriveRootEventForDevice(event, secretKey, heldRecoveryKeys());
+    parsed = parseDriveRootEventForDevice(event, secretKey, share ? share.linkKeys : heldRecoveryKeys());
   } catch (error) {
     console.warn('[treeRoot] Ignoring unreadable NostrIdentity drive root:', error);
     return false;
@@ -446,6 +454,8 @@ function requestDriveRootBackfill(key: string, rootScopeId: string, driveId: str
   if (rootScopeId !== getCurrentNostrIdentitySession()?.profileId && get(acceptedShares).some((record) => record.share_id === rootScopeId)) {
     requests.push([{ kinds: [KIND_DRIVE_ROOT], '#d': [rootScopeId], '#l': ['iris-drive/share-access'] }]);
   }
+  const share = driveId === 'main' ? activeShareScope(rootScopeId) : null;
+  if (share?.rooms.length) requests.push([{ kinds: [KIND_DRIVE_ROOT], '#d': share.rooms.map(room => room.topic) }]);
   if (filters.length > 0) requests.push(filters);
   openBackfill(key, requests, (event) => {
     const raw = rawSignedEvent(event);
@@ -471,7 +481,7 @@ async function backfillDriveRootScope(
   requestDriveRootBackfill(key, rootScopeId, driveId, driveRootBackfillFilters(
     rootScopeId,
     driveId,
-    initial.authorization.appKeys,
+    new Set(activeShareScope(rootScopeId)?.directWriters ?? initial.authorization.appKeys),
   ));
 
   const current = syncDriveRootAuthorization(key, rootScopeId, driveId);
@@ -588,8 +598,8 @@ async function waitForNewestLocalDriveRootPublish(
 
   while (true) {
     const current = treeRootRegistry.get(rootScopeId, driveId);
-    if (!current) return false;
-    if (current.source !== 'local-write' || !current.dirty) return true;
+    // Another rebuild may have cleared a just-published record while it materializes the merged view.
+    if (current && !isUnpublishedOwnWrite(current)) return true;
 
     const remaining = deadline - Date.now();
     if (remaining <= 0) return false;
@@ -649,23 +659,12 @@ export async function resolveDriveRootProjectionNow(
 }
 
 function subscribeToDriveRootScope(key: string, rootScopeId: string, driveId: string): () => void {
-  const filter: Filter = {
-    kinds: [KIND_DRIVE_ROOT],
-    '#d': [driveRootDTag(rootScopeId, driveId), rootScopeId],
-  };
-  const opts = { closeAfterHistory: false };
-
-  const attachSub = () => {
-    const sub = nostr.subscribe(filter, opts);
-    sub.on('event', (event: Event) => {
-      const rawEvent = rawSignedEvent(event);
-      if (rawEvent) void applyDriveRootEvent(key, rootScopeId, driveId, rawEvent);
-    });
-    return sub;
-  };
-
-  let sub = attachSub();
+  const subscription = subscribeToDriveAddresses(rootScopeId, driveId, event => {
+    const raw = rawSignedEvent(event);
+    if (raw) applyDriveRootEvent(key, rootScopeId, driveId, raw);
+  });
   const fetchSnapshot = () => {
+    subscription.refresh();
     void backfillDriveRootScope(key, rootScopeId, driveId)
       .catch((error) => {
         console.warn('[treeRoot] Failed to backfill NostrIdentity drive roots:', error);
@@ -685,17 +684,16 @@ function subscribeToDriveRootScope(key: string, rootScopeId: string, driveId: st
       backfill.kick();
     }
     if (state.connectedRelays > 0 && lastConnectedRelays === 0) {
-      try { sub.stop(); } catch { /* already stopped */ }
-      sub = attachSub();
+      subscription.refresh(true);
       backfill.now();
     }
     lastConnectedRelays = state.connectedRelays;
   });
 
   return () => {
+    subscription.stop();
     stopDriveRootBackfillPoll(key, backfill);
     relayUnsub?.();
-    sub.stop();
     stopOpenBackfill(key);
   };
 }

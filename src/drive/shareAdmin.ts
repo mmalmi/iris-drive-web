@@ -13,6 +13,7 @@ import { KIND_DRIVE_ROOT } from './protocolTypes';
 import { signNostrIdentityFacetAcceptance } from './protocolProfileEvents';
 import { projectSharedFolderKeys, snapshotMembers } from './protocolShareSnapshot';
 import { sharedFolderAppKeyCanAdmin } from './protocolShareAccess';
+import { COMMENT_LINK_LABEL, GUEST_LINK_LABEL, guestGrants, isGuestGrant, type GuestRole } from './guestLinkProtocol';
 import { shareRoleRank } from './protocolShareBase';
 
 /**
@@ -196,6 +197,17 @@ export function updateShareGuestRoles(
   return next;
 }
 
+/** Link keys receive wraps, but are never added as devices authorized to write roots. */
+export function setGuestLinkGrant(folder: SharedFolder, signer: Uint8Array, pubkey: string, role: GuestRole | null, time: number): SharedFolder {
+  const next = editableCopy(folder, signer);
+  const access = next.access as Access;
+  if (access.devices[pubkey] || access.tombstones[pubkey]) throw new Error('Invalid link key');
+  access.grants = access.grants.filter(grant => !(isGuestGrant(grant) && grant.target.type === 'pubkey' && grant.target.pubkey === pubkey));
+  if (role) access.grants.push({ target: { type: 'pubkey', pubkey }, role: role === 'commenter' ? 'reader' : role, status: 'active', display_name: role === 'commenter' ? COMMENT_LINK_LABEL : GUEST_LINK_LABEL });
+  rotateShareKey(next, signer, latestEpoch(access) + 1, nextUpdateTime(access, time));
+  return next;
+}
+
 /** The signed access list other devices accept as the folder's current membership. */
 export function signShareAccessSnapshot(signerSecretKey: Uint8Array, folder: SharedFolder): Event {
   const signerPubkey = getPublicKey(signerSecretKey);
@@ -310,7 +322,7 @@ function rotateShareKey(folder: SharedFolder, signerSecretKey: Uint8Array, epoch
   const access = folder.access as Access;
   const key = generateShareKey();
   const wrapped: Record<string, string> = {};
-  for (const pubkey of Object.keys(projectSharedFolderKeys(folder).active_facets).sort()) {
+  for (const pubkey of [...Object.keys(projectSharedFolderKeys(folder).active_facets), ...guestGrants(folder).keys()].sort()) {
     wrapped[pubkey] = nip44.v2.encrypt(key, nip44.v2.utils.getConversationKey(signerSecretKey, pubkey));
   }
   access.key_epochs[String(epoch)] = {

@@ -1,3 +1,4 @@
+import { openWebPublishing } from './share-dialog.helpers';
 import { expect, test, type Page } from './fixtures';
 import { createDocument, createDriveProfile, documentBody, prepareFreshSession, typeInDocument, expectSaved } from './documents.helpers';
 
@@ -20,6 +21,7 @@ test.describe('document edit links', () => {
     await expectSaved(page);
     const original = page.url();
     await page.getByTestId('document-share').click();
+    await openWebPublishing(page);
     const mode = page.getByRole('combobox', { name: 'Web publishing', exact: true });
     await mode.selectOption('link');
     await expect(mode).toHaveValue('link');
@@ -66,6 +68,7 @@ test.describe('document edit links', () => {
       await expect(documentBody(page)).toContainText('Mint.', { timeout: 60_000 });
       await expect(documentBody(page)).toContainText('Sage.', { timeout: 60_000 });
       await page.getByTestId('document-share').click();
+      await openWebPublishing(page);
       await page.getByText('Link editors (2)', { exact: true }).click();
       const memberKey = await member.evaluate(() => (window as Window & { __nostrStore?: { getState(): { pubkey: string } } }).__nostrStore!.getState().pubkey);
       const pendingHeads = () => member.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('iris-drive.doc-edit.') && key.includes('.pending.')).length);

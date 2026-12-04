@@ -1,3 +1,4 @@
+import { openWebPublishing } from './share-dialog.helpers';
 // Albums in Photos: the folders that hold photos, and photos chosen in the
 // timeline put into a new one by their content. With PHOTOS_SHOTS set it
 // saves screenshots there.
@@ -164,6 +165,7 @@ test.describe('albums in Photos', () => {
     await expect(page.getByTestId('album-open-folder')).toHaveAttribute('href', `#/${profileId}/main/Trip`);
     await shot(page, 'album-desktop-light');
     await page.getByTestId('album-share').click();
+    await openWebPublishing(page);
     await page.getByTestId('general-access-select').selectOption('public');
     const confirm = page.getByRole('dialog', { name: 'Make “Trip” public?' });
     await expect(confirm).toContainText('this folder and its contents');

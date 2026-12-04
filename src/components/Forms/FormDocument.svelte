@@ -1,3 +1,8 @@
+<script module lang="ts">
+  // Sending a form can move it to its shared address and remount this editor.
+  let reopenSendForInbox = '';
+</script>
+
 <script lang="ts">
   /**
    * A form opened from a Drive folder. Whoever can edit it sees its questions
@@ -44,6 +49,10 @@
       if (!await drive.open()) return;
       if (drive.canEdit && !form.inbox) await setUp();
       ready = true;
+      if (form.inbox && reopenSendForInbox === form.inbox.pubkey) {
+        sending = true;
+        reopenSendForInbox = '';
+      }
     })();
   });
 
@@ -85,7 +94,7 @@
         >
           <span class="{previewing ? 'i-lucide-pencil' : 'i-lucide-eye'} text-base"></span>
         </button>
-        <button class="btn-success flex items-center gap-1.5" onclick={() => { sending = true; }} data-testid="form-send">
+        <button disabled={!form.inbox} class="btn-success flex items-center gap-1.5" onclick={() => { sending = true; }} data-testid="form-send">
           <span class="i-lucide-send text-sm"></span>
           <span class="hidden sm:inline">Send</span>
         </button>
@@ -123,6 +132,7 @@
         onclick={() => { tab = 'questions'; }}
         data-testid="form-tab-questions"
       >Questions</button>
+      {#if results.owner}
       <button
         role="tab"
         class="px-1 py-2.5 text-sm font-medium flex items-center border-b-3 border-b-solid {tab === 'responses' ? 'text-violet-500 border-violet-500' : 'text-text-2 border-transparent hover:text-text-1'}"
@@ -133,8 +143,9 @@
         Responses
         {#if count > 0}<span class="ml-1 px-1.5 rounded-full bg-violet-500 text-white text-xs" data-testid="form-response-count">{count}</span>{/if}
       </button>
+      {/if}
     </div>
-    {#if tab === 'questions'}
+    {#if tab === 'questions' || !results.owner}
       <FormEditor ydoc={drive.ydoc} {form} title={drive.title} />
     {:else}
       <FormResults ydoc={drive.ydoc} {form} {results} title={drive.title} />
@@ -142,6 +153,8 @@
   {/if}
 
   {#if sending}
-    <SendDialog ydoc={drive.ydoc} {form} title={drive.title} onclose={() => { sending = false; }} />
+    <SendDialog ydoc={drive.ydoc} {form} title={drive.title} save={() => drive.saveNow()}
+      onShareForm={() => { reopenSendForInbox = form.inbox?.pubkey ?? ''; }}
+      onclose={() => { sending = false; reopenSendForInbox = ''; }} />
   {/if}
 </div>

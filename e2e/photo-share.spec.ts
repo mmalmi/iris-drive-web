@@ -1,3 +1,4 @@
+import { openWebPublishing } from './share-dialog.helpers';
 // A photo opened in Photos is shared as a file is in its folder: its link,
 // and anyone with the link can view it once that is chosen.
 import { expect, test } from './fixtures';
@@ -21,6 +22,7 @@ test.describe('sharing from Photos', () => {
     await viewer.getByTestId('photo-viewer-share').click();
     const modal = page.getByTestId('share-modal');
     await expect(modal).toBeVisible({ timeout: 30_000 });
+    await openWebPublishing(page);
     await page.getByTestId('general-access-select').selectOption('link');
     await page.getByTestId('general-access-link').click({ timeout: 30_000 });
     const link = await page.evaluate(() => navigator.clipboard.readText());

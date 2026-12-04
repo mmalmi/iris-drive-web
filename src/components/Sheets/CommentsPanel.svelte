@@ -1,5 +1,8 @@
 <script lang="ts">
   /** Every comment on the sheet, by cell; open ones first. */
+  import SharedCommentThreads from '../Comments/SharedCommentThreads.svelte';
+  import { sharedCommentSpace } from '../../drive/sharedComments';
+  import type { CommentAnchor } from '../../drive/guestCommentProtocol';
   import { cellName } from '../../lib/sheets/address';
   import { liveThreads } from '../../lib/sheets/comments';
   import type { SheetController } from '../../lib/sheets/controller.svelte';
@@ -26,6 +29,18 @@
     return { row: ctl.sheet.rows.indexOf(cell.slice(0, at)), col: ctl.sheet.cols.indexOf(cell.slice(at + 1)) };
   }
 
+  function getAnchor(): CommentAnchor | undefined {
+    if (!ctl.hasSheet) return;
+    const { row, col } = ctl.focus;
+    return { kind: 'sheet', sheet: ctl.sheetId, row: ctl.sheet.rows.ids[row], column: ctl.sheet.cols.ids[col], label: `${ctl.book.nameOf(ctl.sheetId)} · ${cellName(row, col)}`.slice(0,200) };
+  }
+
+  function goTo(anchor: CommentAnchor) {
+    if (anchor.kind !== 'sheet' || ctl.book.nameOf(anchor.sheet) === undefined) return;
+    ctl.showSheet(anchor.sheet);
+    show(`${anchor.row}:${anchor.column}`);
+  }
+
   function show(cell: string): void {
     const { row, col } = placeOf(cell);
     if (row < 0 || col < 0) return;
@@ -35,7 +50,8 @@
 </script>
 
 <SidePanel title="Comments" {onclose} testId="comments-panel">
-  {#if shown.length === 0}
+  {#if $sharedCommentSpace}<SharedCommentThreads {getAnchor} {goTo} />{/if}
+  {#if !$sharedCommentSpace && shown.length === 0}
     <p class="hint">{threads.length === 0 ? 'No comments on this sheet yet.' : 'No open comments.'}{#if ctl.canEdit} Right-click a cell and choose Comment to add one.{/if}</p>
   {/if}
   {#each shown as thread (thread.id)}

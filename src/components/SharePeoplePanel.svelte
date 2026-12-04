@@ -4,9 +4,11 @@
    * directly, the list of people who have access, and General access.
    */
   import CopyButton from '@iris/svelte-ui/CopyButton.svelte';
+  import { documentKind } from '../lib/documentNames';
   import { nostrStore } from '../nostr';
   import { activeNostrIdentityRootScope } from '../drive/profileRoute';
   import { projectSharedFolderView, type ShareRole } from '../drive/protocol';
+  import { activeGuestLinks } from '../drive/shareJoinLink';
   import { acceptedShares } from '../drive/shareLibrary';
   import type { SharePeopleTarget } from '../drive/sharePeople';
   import { memberNpub, npubPubkey, personHref } from '../drive/people';
@@ -38,7 +40,7 @@
   let { target }: Props = $props();
 
   let createdShareId = $state('');
-  const linkRoles = ['reader', 'editor'] as const;
+  type LinkMode = 'reader' | 'commenter' | 'editor';
   let busy = $state(false);
   let error = $state('');
 
@@ -47,10 +49,24 @@
   let record = $derived($acceptedShares.find((item) => item.share_id === shareId && item.local_profile_id === profileId) ?? null);
   let view = $derived(record ? projectSharedFolderView(record.folder, [], $nostrStore.pubkey ?? '') : null);
   let people = $derived((view?.members ?? []).filter((member) => member.status !== 'revoked'));
+  let sourceName = $derived(target.kind === 'drive' ? target.path.at(-1) : record?.folder.source_path.split('/').at(-1));
+  let kind = $derived(documentKind(sourceName));
+  let inner = $derived(target.kind === 'share' ? target.docPath ?? target.inside ?? [] : []);
+  let sharedItem = $derived(record?.root_item ?? (kind ? sourceName : undefined));
+  let inherited = $derived(inner.length > 0 && !(inner.length === 1 && inner[0] === sharedItem));
+  let linkRoles = $derived<LinkMode[]>(kind === 'form' ? ['reader'] : kind ? ['reader', 'commenter', 'editor'] : ['reader', 'editor']);
+  let guestPermission = $derived.by(() => {
+    const links = record ? activeGuestLinks(record) : [];
+    if (!links.length) return null;
+    if (links.some(link => link.role === 'editor') || view?.can_write) return 'You can edit.';
+    if (links.some(link => link.comment)) return 'You can comment.';
+    return kind === 'form' ? 'You can respond.' : 'You can view.';
+  });
+  let legacyLinks = $derived(record?.join_links?.filter(link => link.v === 1) ?? []);
 
   // General access: who can open it by its link, without being added; also once it is shared with people.
   let general = $derived<LinkTarget | null>(target.kind === 'share'
-    ? { scope: target.shareId, path: target.docPath ?? (target.doc ? [target.doc] : []) }
+    ? { scope: target.shareId, path: target.docPath ?? target.inside ?? (target.doc ? [target.doc] : []) }
     : profileId ? { scope: profileId, path: target.path } : null);
 
   async function run(action: () => Promise<void>) {
@@ -79,7 +95,7 @@
     return sharing;
   }
 
-  function create(role: 'reader' | 'editor') {
+  function create(role: LinkMode) {
     void run(async () => {
       await createJoinLink(await shared(), role);
     });
@@ -150,6 +166,29 @@
   }
 </script>
 
+{#snippet linkRow(role: LinkMode)}
+  {@const label = role === 'commenter' ? 'Can comment' : role === 'editor' ? (kind === 'form' ? 'Can edit form' : 'Can edit') : (kind === 'form' ? 'Can respond' : 'Can view')}
+  {@const suffix = role === 'editor' ? '' : '-' + role}
+  {@const url = record && joinLinkUrl(record, role, { version: 2, doc: !inherited && target.kind === 'share' ? target.doc : undefined })}
+  <div role="group" aria-label={label} class="px-3 py-2">
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="flex-1 whitespace-nowrap text-sm font-medium">{label}</span>
+      {#if record?.pending_link?.mode === role && record.pending_link.removing}
+        <button class="btn-ghost text-danger text-sm" disabled={busy}
+          onclick={() => void run(() => removeJoinLink(shareId, role))}>Retry removal</button>
+      {:else if url}
+        <CopyButton text={url} label="Copy link" copiedLabel="Copied" class="btn-ghost text-sm"
+          testId={'share-people-link' + suffix} />
+        <button class="btn-ghost text-danger text-sm" disabled={busy}
+          onclick={() => void run(() => removeJoinLink(shareId, role))}>Remove link</button>
+      {:else}
+        <button class="btn-ghost text-accent text-sm" disabled={busy}
+          onclick={() => create(role)} data-testid={'share-people-create' + suffix}>Create link</button>
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
 {#snippet addPeople()}
   <div class="space-y-2">
     <div class="flex gap-2">
@@ -193,49 +232,14 @@
   </div>
 {/snippet}
 
-<div class="p-4 space-y-5" data-testid="share-people">
-  {#if (!record && target.kind === 'drive') || view?.can_admin}
-    <section aria-labelledby="share-links-heading" class="space-y-2">
-      <h3 id="share-links-heading" class="text-sm font-semibold text-text-1">Share by link</h3>
-      {#if target.kind === 'share' && target.doc && record && record.folder.source_path.split('/').at(-1) !== target.doc}
-        <p class="text-xs text-text-2">These links give access to the whole “{record.folder.display_name}” folder.</p>
-      {/if}
-      <div class="divide-y divide-surface-3 rounded-lg border border-surface-3">
-        {#each linkRoles as role}
-          {@const label = role === 'editor' ? 'Can edit' : 'Can view'}
-          {@const suffix = role === 'editor' ? '' : '-reader'}
-          {@const url = record && joinLinkUrl(record, role, { doc: target.kind === 'share' ? target.doc : undefined })}
-          {@const legacy = url && !record?.join_links?.find(link => link.role === role)?.guest}
-          <div role="group" aria-label={label} class="px-3 py-2">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="flex-1 whitespace-nowrap text-sm font-medium">{label}</span>
-              {#if url}
-                <CopyButton text={url} label="Copy link" copiedLabel="Copied" class="btn-ghost text-sm"
-                  testId={'share-people-link' + suffix} />
-                <button class="btn-ghost text-danger text-sm" disabled={busy}
-                  onclick={() => void run(() => removeJoinLink(shareId, role))}>Remove link</button>
-              {:else}
-                <button class="btn-ghost text-accent text-sm" disabled={busy}
-                  onclick={() => create(role)} data-testid={'share-people-create' + suffix}>Create link</button>
-              {/if}
-            </div>
-            {#if legacy}
-              <p class="mt-1 text-xs text-text-3">Older invite link. People who already joined keep their access when you remove it.</p>
-            {/if}
-          </div>
-        {/each}
-      </div>
-      <p class="text-xs text-text-3">New guests can join while Drive is open on this device. Removing a link ends the access it grants.</p>
-    </section>
-  {/if}
-
+{#snippet peopleSection()}
   <section aria-labelledby="share-people-heading" class="space-y-2 border-t border-surface-3 pt-4">
     <h3 id="share-people-heading" class="text-sm font-semibold text-text-1">People with access</h3>
     {#if (!record && target.kind === 'drive') || view?.can_admin}
       <p class="text-xs text-text-3">People you add here keep access when a link is removed.</p>
       {@render addPeople()}
     {:else}
-      <p class="text-xs text-text-2">Only the owner can add people.</p>
+      {#if guestPermission}<p class="text-sm text-text-2" data-testid="share-guest-permission">{guestPermission}</p>{/if}
     {/if}
 
     {#if record}
@@ -322,11 +326,57 @@
     {/if}
 
   </section>
+{/snippet}
 
-  {#if general}
-    <GeneralAccess target={general} name={record?.folder.display_name} />
+<div class="p-4 space-y-5" data-testid="share-people">
+  {#if (!record && target.kind === 'drive') || view?.can_admin}
+    <section aria-labelledby="share-links-heading" class="space-y-2">
+      <h3 id="share-links-heading" class="text-sm font-semibold text-text-1">{inherited ? 'Folder links' : 'Share by link'}</h3>
+      {#if inherited && record}
+        <p class="text-xs text-text-2">These links give access to the whole “{record.folder.display_name}” folder.</p>
+      {/if}
+      <div class="divide-y divide-surface-3 rounded-lg border border-surface-3">
+        {#each linkRoles as role (role)}
+          {@render linkRow(role)}
+        {/each}
+      </div>
+      {#if legacyLinks.length && record}
+        <details class="text-xs text-text-2">
+          <summary class="cursor-pointer">Older invitations</summary>
+          <p class="py-2">New guests using these invitations need the issuing device online.</p>
+          {#each legacyLinks as link (link.key)}
+            {@const oldUrl = joinLinkUrl(record, link.role, { version: 1 })}
+            <div class="flex items-center gap-2 py-1">
+              <span class="flex-1">{link.role === 'editor' ? 'Editor invite' : 'Viewer invite'}</span>
+              {#if oldUrl}<CopyButton text={oldUrl} label="Copy invite" class="btn-ghost text-sm" />{/if}
+              <button class="btn-ghost text-danger text-sm" disabled={busy}
+                onclick={() => void run(() => removeJoinLink(shareId, link.role, 1))}>Remove invite</button>
+            </div>
+            {#if !link.guest}<p>People who already joined keep their access when you remove this invite.</p>{/if}
+          {/each}
+        </details>
+      {/if}
+    </section>
   {/if}
 
+  {#if kind === 'form'}
+    <details class="space-y-3" data-testid="form-collaborators">
+      <summary class="cursor-pointer text-sm text-text-2">Form collaborators</summary>
+      {#if (!record && target.kind === 'drive') || view?.can_admin}
+        <div class="mt-2 rounded-lg border border-surface-3">{@render linkRow('editor')}</div>
+      {/if}
+      {@render peopleSection()}
+    </details>
+  {:else}
+    {@render peopleSection()}
+  {/if}
+
+  {#if general}
+    <details class="border-t border-surface-3 pt-3" data-testid="web-publishing">
+      <summary class="cursor-pointer text-sm text-text-2">Web publishing</summary>
+      <GeneralAccess target={general} name={record?.folder.display_name} />
+    </details>
+  {/if}
   {#if error}
     <div class="text-xs text-danger" data-testid="share-people-error">{error}</div>
   {/if}

@@ -216,20 +216,24 @@ export function currentReturn(
   const request = parseRequest(entry.meta?.[REQUEST_META]);
   const claim = readFileOwner(entry, folder);
   if (!request || !claim || (requestId && request.event.id !== requestId)) return null;
-  const { value } = request;
   const writer = projectSharedFolderKeys(folder).active_facets[request.event.pubkey];
-  if (
-    !writer?.capabilities?.can_write_roots ||
-    !writer.profile_id ||
-    value.share !== folder.share_id ||
-    value.item !== claim.value.item ||
-    value.owner !== claim.value.owner ||
-    value.claim !== claim.event.id ||
-    value.revision !== fileRevision(entry.cid) ||
-    JSON.stringify(path) !== JSON.stringify(value.path)
-  )
-    return null;
-  return request;
+  return writer?.capabilities?.can_write_roots && writer.profile_id
+    && matchesReturn(folder, path, entry, request, claim) ? request : null;
+}
+
+function matchesReturn(folder: SharedFolder, path: string[], entry: TreeEntry, request: Signed<ReturnRequest>, claim: Signed<Ownership>): boolean {
+  const { value } = request;
+  return value.share === folder.share_id && value.item === claim.value.item && value.owner === claim.value.owner
+    && value.claim === claim.event.id && value.revision === fileRevision(entry.cid) && JSON.stringify(path) === JSON.stringify(value.path);
+}
+
+/** Only the personal device that signed this ownership claim can return a bearer upload to its own Trash. */
+export function ownGuestReturn(folder: SharedFolder, path: string[], entry: TreeEntry, account: string, signer: string): Signed<ReturnRequest> | null {
+  const claim = parseOwnership(entry.meta?.[OWNER_META]);
+  const request = parseRequest(entry.meta?.[REQUEST_META]);
+  if (entry.type !== LinkType.Blob || !entry.cid.key || !claim || !request || claim.value.share !== folder.share_id
+    || claim.value.owner !== account || claim.event.pubkey !== signer || request.event.pubkey !== signer) return null;
+  return matchesReturn(folder, path, entry, request, claim) ? request : null;
 }
 
 function about(request: Signed<ReturnRequest>, phase: ReturnPhase): string[] {

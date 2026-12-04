@@ -1,3 +1,4 @@
+import { openWebPublishing } from './share-dialog.helpers';
 import { expect, test, type Page } from './fixtures';
 import { chooseNew, openFileMenu, openFolderMenu, openListedFile, openRowMenu } from './test-utils';
 import { createDriveProfile, expectSaved, prepareFreshSession, typeInDocument } from './documents.helpers';
@@ -12,6 +13,7 @@ async function openGeneralAccess(page: Page): Promise<void> {
   await page.locator('button[title="Share"]').filter({ visible: true }).first().click();
   await expect(page.getByTestId('share-modal')).toBeVisible({ timeout: 30_000 });
   await page.getByTestId('share-tab-people').click();
+  await openWebPublishing(page);
   await expect(page.getByTestId('general-access')).toBeVisible();
 }
 
@@ -75,6 +77,9 @@ test.describe('anyone with the link can view', () => {
     await expect(page.getByTestId('access-badge')).toHaveAttribute('data-access', 'link');
     await expect(page.getByTestId('access-badge')).toHaveText('Anyone with the link');
 
+    const ownerFolder = page.url();
+    await page.goto('about:blank');
+    await page.context().setOffline(true);
     const visitorContext = await browser.newContext();
     try {
       const visitor = await visitorContext.newPage();
@@ -83,8 +88,14 @@ test.describe('anyone with the link can view', () => {
       await expect(row(visitor, 'plan.txt')).toBeVisible({ timeout: 60_000 });
       await expect(visitor.getByTestId('drive-setup')).toHaveCount(0);
       await visitor.screenshot({ path: testInfo.outputPath('visitor.png') });
+      await row(visitor, 'plan.txt').dblclick();
+      await expect(visitor.getByText('Day one', { exact: true })).toBeVisible();
+      await visitor.getByRole('link', { name: 'Back to folder' }).click();
 
       // A change in My Drive reaches the same link.
+      await page.context().setOffline(false);
+      await page.goto(ownerFolder);
+      await expect(row(page, 'plan.txt')).toBeVisible();
       await page.getByTestId('upload-files-input').setInputFiles({ name: 'tickets.txt', mimeType: 'text/plain', buffer: Buffer.from('Seat 12') });
       await expect(row(page, 'tickets.txt')).toBeVisible({ timeout: 30_000 });
       await expect(async () => {
@@ -147,6 +158,7 @@ test.describe('anyone with the link can view', () => {
     await expect(page.getByTestId('document-save-status')).toHaveAttribute('data-state', 'saved', { timeout: 30_000 });
 
     await page.getByTestId('document-share').click();
+    await openWebPublishing(page);
     await expect(page.getByTestId('general-access')).toBeVisible({ timeout: 30_000 });
     const select = page.getByTestId('general-access-select');
     const confirm = page.getByRole('dialog', { name: 'Make “Notes” public?', exact: true });
@@ -185,6 +197,7 @@ test.describe('anyone with the link can view', () => {
 
       // Shared with people too, it keeps its link, which shows what is written in the shared document.
       await page.getByTestId('document-share').click();
+      await openWebPublishing(page);
       await page.getByTestId('share-people-create').click();
       await expect(page.getByTestId('share-people-link')).toBeVisible({ timeout: 60_000 });
       await expect(page.getByTestId('general-access-select')).toHaveValue('public');
@@ -192,10 +205,13 @@ test.describe('anyone with the link can view', () => {
       await page.keyboard.press('Escape');
       await expect(page.getByTestId('access-badge')).toHaveAttribute('data-access', 'public', { timeout: 30_000 });
       await expect(page.getByTestId('access-badge')).toHaveAttribute('title', /^Anyone can find and open this\. Shared with people/);
+      await expect(page).toHaveURL(/\/main\/Notes\.irisdoc$/);
+      await expect(page.getByTestId('document-content')).toContainText('Bring snacks.');
       await typeInDocument(page, ' Bring water.');
       await expectSaved(page);
       await expectAfterReload(visitor, () => expect(visitor.getByTestId('document-content')).toContainText('Bring water.', { timeout: 10_000 }));
       await page.getByTestId('document-share').click();
+      await openWebPublishing(page);
       await select.selectOption('off');
       await expect(page.getByTestId('general-access-link')).toHaveCount(0);
       await select.selectOption('public');
@@ -220,6 +236,7 @@ test.describe('anyone with the link can view', () => {
 
     // Shared with people first; General access stays offered beside them.
     const invite = await inviteEditors(page);
+    await openWebPublishing(page);
     const select = page.getByTestId('general-access-select');
     await expect(select).toHaveValue('off');
     await select.selectOption('link');
@@ -233,9 +250,10 @@ test.describe('anyone with the link can view', () => {
     const badge = page.getByTestId('access-badge');
     await expect(badge).toHaveAttribute('data-access', 'link');
     await expect(badge).toHaveText('Anyone with the link');
-    await expect(badge).toHaveAttribute('title', /^Anyone with the link can edit this\. Shared with people/);
+    await expect(badge).toHaveAttribute('title', /Edit link active/);
     // A file inside opens through the folder's link.
     await openRowMenu(page, 'plan.txt').then((menu) => menu.getByTestId('row-menu-share').click());
+    await openWebPublishing(page);
     await expect(page.getByTestId('general-access-through')).toContainText('Anyone with the link to “Trip” can view it', { timeout: 30_000 });
     await expect(page.getByTestId('general-access-select')).toHaveValue('off');
     await page.getByTestId('general-access-through-link').click();
@@ -250,7 +268,7 @@ test.describe('anyone with the link can view', () => {
       await createDriveProfile(guest, 'Guest');
       await guest.goto(onThisOrigin(guest, invite));
       await expect(row(guest, 'plan.txt')).toBeVisible({ timeout: 90_000 });
-      await expect(badge).toHaveAttribute('title', /Shared with 1 person/, { timeout: 60_000 });
+      await expect(badge).toHaveAttribute('title', /Edit link active/, { timeout: 60_000 });
 
       const visitor = await visitorContext.newPage();
       await prepareFreshSession(visitor, relayUrl);
@@ -273,6 +291,7 @@ test.describe('anyone with the link can view', () => {
       // The member is told it opens by link, and cannot change that.
       await expect(guest.getByTestId('access-badge')).toHaveAttribute('data-access', 'link', { timeout: 60_000 });
       await guest.locator('button[title="Share"]').filter({ visible: true }).first().click();
+      await openWebPublishing(guest);
       await expect(guest.getByTestId('general-access-state')).toHaveText('Anyone with the link can view', { timeout: 30_000 });
       await expect(guest.getByTestId('general-access-select')).toHaveCount(0);
       await expect(guest.getByTestId('general-access-link')).toHaveCount(0);
@@ -281,6 +300,7 @@ test.describe('anyone with the link can view', () => {
 
       // Turned off from inside the shared folder: the same link, and new opens stop.
       await page.locator('button[title="Share"]').filter({ visible: true }).first().click();
+      await openWebPublishing(page);
       await expect(page.getByTestId('general-access-select')).toHaveValue('link', { timeout: 30_000 });
       expect(await copiedLink(page)).toBe(link);
       await page.getByTestId('general-access-select').selectOption('off');
@@ -288,8 +308,8 @@ test.describe('anyone with the link can view', () => {
       await page.keyboard.press('Escape');
       // The separate guest edit link still grants access.
       await expect(badge).toHaveAttribute('data-access', 'link');
-      await expect(badge).toHaveAttribute('title', /can edit this/);
-      await expect(guest.getByTestId('access-badge')).toHaveAttribute('data-access', 'people', { timeout: 60_000 });
+      await expect(badge).toHaveAttribute('title', /Edit link active/);
+      await expect(guest.getByTestId('access-badge')).toHaveAttribute('data-access', 'link', { timeout: 60_000 });
     } finally {
       await guestContext.close();
       await visitorContext.close();
@@ -338,6 +358,7 @@ test.describe('anyone with the link can view', () => {
 
     // Shared with people afterwards: the dialog still has the same link.
     await inviteEditors(page);
+    await openWebPublishing(page);
     await expect(page.getByTestId('general-access-select')).toHaveValue('link');
     expect(await copiedLink(page)).toBe(link);
     await page.keyboard.press('Escape');
@@ -364,11 +385,12 @@ test.describe('anyone with the link can view', () => {
     await page.getByTestId('upload-files-input').setInputFiles({ name: 'plan.txt', mimeType: 'text/plain', buffer: Buffer.from('Day one') });
     await expect(row(page, 'plan.txt')).toBeVisible({ timeout: 30_000 });
 
-    // A file is not shared with people, so its dialog has General access and the read-only copy, no People tab.
+    // Files have independent viewer and editor grants as well as web publishing.
     await openRowMenu(page, 'plan.txt').then((menu) => menu.getByTestId('row-menu-share').click());
+    await openWebPublishing(page);
     await expect(page.getByTestId('share-modal')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId('share-tab-people')).toHaveCount(0);
-    await expect(page.getByTestId('share-link-note')).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Can view' })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Can edit' })).toBeVisible();
     const select = page.getByTestId('general-access-select');
     await expect(select).toHaveValue('off');
     await select.selectOption('link');
@@ -395,6 +417,7 @@ test.describe('anyone with the link can view', () => {
     await openListedFile(page, 'plan.txt');
     await expect(page.getByTestId('viewer-header').getByTestId('access-badge')).toHaveAttribute('data-access', 'link');
     await page.getByTestId('viewer-share').click();
+    await openWebPublishing(page);
     await expect(page.getByTestId('general-access-select')).toHaveValue('link', { timeout: 30_000 });
     expect(await copiedLink(page)).toBe(link);
     await page.getByTestId('general-access-select').selectOption('off');

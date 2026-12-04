@@ -5,7 +5,7 @@
  * that another device can recover them. Read the relays directly, with
  * bounded requests that become less frequent while waiting.
  */
-import type { Event, Filter } from 'nostr-tools';
+import { verifyEvent, type Event, type Filter } from 'nostr-tools';
 import { getNostrRelayUrls } from '../nostr/client';
 import { getWorkerAdapter } from '../workerAdapter';
 import { startBackoffPoll } from './backoffPoll';
@@ -46,4 +46,21 @@ export function whenRelaysHold(filter: Filter, test: (event: Event) => boolean, 
   }
   poll.now();
   return stop;
+}
+
+/** The worker may return as soon as its durable outbox accepts an event. */
+export async function publishConfirmedEvent(event: Event): Promise<void> {
+  const receipt = await getWorkerAdapter()?.publish(event);
+  if (receipt?.remoteAccepted) return;
+  if (!receipt?.queued) throw new Error('Could not send the shared change');
+  await new Promise<void>((resolve, reject) => {
+    const stop = whenRelaysHold({ ids: [event.id] }, observed => observed.id === event.id && verifyEvent(observed), () => {
+      clearTimeout(timeout);
+      resolve();
+    });
+    const timeout = setTimeout(() => {
+      stop();
+      reject(new Error('Waiting for the shared change to reach a relay'));
+    }, 15_000);
+  });
 }

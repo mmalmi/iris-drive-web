@@ -207,6 +207,7 @@ export interface SharedFolderView {
   write_authorization: ShareRootWriteAuthorization;
   write_authorization_label: string;
   can_write: boolean;
+  can_comment?: boolean;
   can_admin: boolean;
   current_key_epoch?: number;
   has_current_key_wrap: boolean;
@@ -326,6 +327,8 @@ export interface BuildDriveRootEventOptions {
   deviceSeq?: number;
   authorizedDevicePubkeys?: string[];
   authorizedAppKeyPubkeys?: string[];
+  /** A private link author's personal device receives shared roots through the link. */
+  wrapForSigner?: boolean;
   publishedAt?: number;
   publishedAtMs?: number;
   parents?: RootParent[];

@@ -9,6 +9,7 @@ import type {
   SharedFolder,
 } from './protocolTypes';
 import { KIND_DRIVE_ROOT } from './protocolTypes';
+import { guestGrants, linkMode } from './guestLinkProtocol';
 import { base64UrlEncode } from './protocolJson';
 import { buildDeviceNotes, deviceNoteDTag, readDeviceNote } from './deviceNotes';
 import {
@@ -24,15 +25,7 @@ import {
   shareRecipientsForResolvedRecipient,
 } from './protocolShareRecipients';
 
-/**
- * A join link lets whoever opens it ask to be added to a shared folder.
- *
- * Access to a folder is given to a person's device keys, so a link cannot
- * simply carry access. Instead the link carries a key of its own. The
- * visitor's browser signs a request with it, which proves it holds the link,
- * and an admin's Drive adds the visitor's device the next time it is open.
- */
-
+/** Legacy invitations enroll a named member; v2 links grant access to the bearer. */
 export const SHARE_JOIN_LABEL = 'iris-drive/share-join';
 export const SHARE_JOIN_ROUTE = '/share-join/';
 /** Tells a person's devices that a folder was shared with them directly. */
@@ -76,7 +69,7 @@ export function readShareAddedNotice(event: Event, deviceSecretKey: Uint8Array):
 }
 
 export interface ShareJoinLink {
-  v: 1;
+  v: 1 | 2;
   share_id: NostrIdentityId;
   owner_profile_id: NostrIdentityId;
   /** The admin device whose signed access list the visitor trusts. */
@@ -85,6 +78,7 @@ export interface ShareJoinLink {
   role: Exclude<ShareRole, 'admin'>;
   /** New guest grants end when the owner removes this link. */
   guest?: true;
+  comment?: true;
   /** The link's own secret key, hex. */
   key: string;
   /** A document to open inside the folder. */
@@ -94,8 +88,24 @@ export interface ShareJoinLink {
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const HEX32 = /^[0-9a-f]{64}$/;
 
+const publicKeys = new WeakMap<object, { key: string; pubkey: string }>();
 export function shareJoinLinkPubkey(link: Pick<ShareJoinLink, 'key'>): string {
-  return getPublicKey(hexToBytes(link.key));
+  const cached = publicKeys.get(link);
+  if (cached?.key === link.key) return cached.pubkey;
+  const pubkey = getPublicKey(hexToBytes(link.key));
+  publicKeys.set(link, { key: link.key, pubkey });
+  return pubkey;
+}
+
+export function activeGuestLinks(record: AcceptedShareRecord, grants = guestGrants(record.folder)): ShareJoinLink[] {
+  return (record.opened_links ?? []).filter(link => {
+    if (link.v !== 2 || link.share_id !== record.share_id || link.owner_profile_id !== record.folder.owner_profile_id) return false;
+    try {
+      return grants.get(shareJoinLinkPubkey(link)) === linkMode(link);
+    } catch {
+      return false;
+    }
+  });
 }
 
 export function encodeShareJoinLink(link: ShareJoinLink, origin: string): string {
@@ -110,14 +120,16 @@ export function parseShareJoinLink(input: string): ShareJoinLink {
   const link = JSON.parse(new TextDecoder().decode(
     Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)),
   )) as ShareJoinLink;
-  if (link.v !== 1 || !UUID.test(link.share_id) || !UUID.test(link.owner_profile_id)
+  if ((link.v !== 1 && !(link.v === 2 && link.guest === true)) || !UUID.test(link.share_id) || !UUID.test(link.owner_profile_id)
     || link.share_id === link.owner_profile_id
     || !HEX32.test(link.admin) || !HEX32.test(link.key) || typeof link.name !== 'string'
+    || (link.comment !== undefined && !(link.v === 2 && link.role === 'reader' && link.comment === true))
     || (link.guest !== undefined && link.guest !== true)
     || (link.role !== 'editor' && link.role !== 'reader')
     || (link.doc !== undefined && (typeof link.doc !== 'string' || link.doc.includes('/')))) {
     throw new Error('This link is not valid');
   }
+  try { shareJoinLinkPubkey(link); } catch { throw new Error('This link is not valid'); }
   return link;
 }
 
@@ -131,6 +143,7 @@ export function buildShareJoinRequest(
   evidence: ShareRecipientProfileEvidence,
   requestedAt: number,
 ): Event {
+  if (link.v !== 1) throw new Error('This link opens privately');
   const requester = evidence.representative_pubkey ?? '';
   if (!HEX32.test(requester)) throw new Error('Missing device key');
   return finalizeEvent({
@@ -240,6 +253,21 @@ export function folderFromAccessEventForJoin(
   event: Event,
   appKeyPubkey: string,
 ): SharedFolder | null {
+  const folder = signedJoinFolder(link, event);
+  if (!folder?.access) return null;
+  if (link.v === 2) {
+    if (guestGrants(folder).get(shareJoinLinkPubkey(link)) !== linkMode(link)) return null;
+    return folder;
+  }
+  const device = folder.access.devices?.[appKeyPubkey];
+  if (!device?.profile_id || device.profile_id === link.share_id || !projectSharedFolderKeys(folder).active_facets[appKeyPubkey]) return null;
+  const member = snapshotMembers(folder.access)[device.profile_id];
+  if (!member || member.status !== 'active') return null;
+  return { ...folder, local_role: member.role };
+}
+
+/** The link pins the issuer. A room capability can never impersonate a folder administrator. */
+export function signedJoinFolder(link: ShareJoinLink, event: Event): SharedFolder | null {
   if (event.pubkey !== link.admin || link.share_id === link.owner_profile_id) return null;
   let access: ShareAccessSnapshot;
   try {
@@ -262,11 +290,32 @@ export function folderFromAccessEventForJoin(
   } catch {
     return null;
   }
-  const device = folder.access.devices?.[appKeyPubkey];
-  if (!device?.profile_id || device.profile_id === link.share_id || !projectSharedFolderKeys(folder).active_facets[appKeyPubkey]) return null;
-  const member = snapshotMembers(folder.access)[device.profile_id];
-  if (!member || member.status !== 'active') return null;
-  return { ...folder, local_role: member.role };
+  const owner = snapshotMembers(folder.access!)[link.owner_profile_id];
+  if (link.v === 2 && (owner?.role !== 'admin' || owner.status !== 'active')) return null;
+  return folder;
+}
+
+/** Bootstrap from the pinned issuer, then follow newer changes made by administrators
+ * authorized by that ACL. Two devices of the owner have distinct relay slots. */
+export function latestGuestAccess(link: ShareJoinLink, events: Event[]): { folder: SharedFolder; event: Event } | null {
+  const sorted = [...new Map(events.map(event => [event.id, event])).values()]
+    .sort((a, b) => a.created_at - b.created_at || b.id.localeCompare(a.id));
+  let latest: { folder: SharedFolder; event: Event } | null = null;
+  for (const event of sorted) {
+    if (event.pubkey === link.admin) {
+      const folder = signedJoinFolder(link, event);
+      if (folder) latest = { folder, event };
+    } else if (latest) {
+      try {
+        const previous: SharedFolder = latest.folder;
+        const access = validateShareAccessUpdate(previous, event);
+        if (access.updated_at > previous.access!.updated_at) latest = { folder: { ...previous, access }, event };
+      } catch {
+        // Untrusted signers and malformed snapshots cannot bootstrap a different ACL.
+      }
+    }
+  }
+  return latest;
 }
 
 function hexToBytes(hex: string): Uint8Array {

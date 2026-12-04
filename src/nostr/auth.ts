@@ -479,7 +479,7 @@ export async function loginWithNsec(nsec: string, save = true): Promise<boolean>
 async function applySecretKey(
   nextKey: Uint8Array,
   defaultTrees: readonly DefaultTree[] = CLASSIC_DEFAULT_TREES,
-  accountOptions: { nostrIdentityId?: NostrIdentityId; name?: string } = {},
+  accountOptions: { nostrIdentityId?: NostrIdentityId; name?: string; guest?: boolean } = {},
 ): Promise<{ nsec: string; npub: string }> {
   secretKey = nextKey;
   const pk = getPublicKey(nextKey);
@@ -508,6 +508,7 @@ async function applySecretKey(
         type: 'drive_profile',
         nostrIdentityId: accountOptions.nostrIdentityId,
         name: accountOptions.name,
+        ...(accountOptions.guest && { guest: true }),
         nsec,
       });
     }
@@ -605,6 +606,7 @@ export async function createDriveProfile(
   if (!options.guest) publishIdentityInBackground(() => publishDriveIdentityRosterOps(activeSession.rosterOps));
   const applied = await applySecretKey(appKeySecretKey, options.guest ? [] : DRIVE_DEFAULT_TREES, {
     nostrIdentityId: activeSession.profileId,
+    guest: options.guest,
     name: options.name?.trim() || undefined,
   });
   return {

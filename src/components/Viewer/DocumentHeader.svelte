@@ -9,6 +9,7 @@
    */
   import type { Snippet } from 'svelte';
   import type { DriveDocument } from '../../lib/yjs';
+  import { sharedCommentSpace } from '../../drive/sharedComments';
   import { showToast } from '../../stores/toast';
   import AccessBadge from '../AccessBadge.svelte';
   import PresenceAvatars from './PresenceAvatars.svelte';
@@ -124,7 +125,7 @@
     <h1 class="text-sm font-semibold text-text-1 truncate min-w-0" data-testid="document-title">{drive.title}</h1>
   {/if}
   {#if !drive.canEdit && !drive.loading && !drive.gone}
-    <span class="shrink-0 text-xs px-2 py-0.5 rounded-full bg-surface-2 text-text-2" data-testid="document-view-only">View only</span>
+    <span class="shrink-0 text-xs px-2 py-0.5 rounded-full bg-surface-2 text-text-2" data-testid="document-view-only">{$sharedCommentSpace?.canPost ? 'Can comment' : 'View only'}</span>
   {/if}
   <AccessBadge access={drive.access} label onclick={drive.canManage && !drive.loading ? () => void drive.share() : undefined} />
 

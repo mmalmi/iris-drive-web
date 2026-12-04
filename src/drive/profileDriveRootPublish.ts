@@ -296,7 +296,7 @@ async function publishDriveRootNow(
   const share = rootScopeId !== session.profileId ? activeShareScope(rootScopeId) : null;
   if (rootScopeId !== session.profileId && (!share?.canWrite || driveId !== 'main')) return false;
   const projected = share ? { projection: null, activeAppKeyPubkeys: share.recipients, keyEpoch: share.epoch, recoveryPubkeys: [] } : projectSession(session);
-  if (driveId === 'trash' || options.confirmStored) {
+  if (driveId === 'trash' || (options.confirmStored && !share)) {
     const signer = projected.projection?.active_facets[appKeyPubkey];
     if (rootScopeId !== session.profileId || !signer?.purposes?.includes('app_key') || !signer.capabilities?.can_write_roots) return false;
   }
@@ -345,6 +345,7 @@ async function publishDriveRootNow(
     return false;
   }
 
+  if (share && (options.confirmStored || share.rooms.length) && !upload.pushed && !upload.skipped) return false;
   if (options.onlyIfCurrent && !await options.onlyIfCurrent()) return false;
   if (share) {
     refreshAcceptedShares();
@@ -353,7 +354,7 @@ async function publishDriveRootNow(
       return false;
     }
   }
-  if (driveId === 'trash' || options.confirmStored) {
+  if (driveId === 'trash' || (options.confirmStored && !share)) {
     const current = getCurrentNostrIdentitySession();
     if (current?.status !== 'active' || current.profileId !== rootScopeId || current.appKeyPubkey !== appKeyPubkey) return false;
     const latest = projectSession(current);
@@ -361,6 +362,7 @@ async function publishDriveRootNow(
       || JSON.stringify([latest.activeAppKeyPubkeys, latest.recoveryPubkeys, latest.keyEpoch])
         !== JSON.stringify([projected.activeAppKeyPubkeys, projected.recoveryPubkeys, projected.keyEpoch])) return false;
   }
+  const privateLink = share && !share.directWriters.includes(appKeyPubkey) ? share.editorLink : undefined;
   const rawEvent = buildDriveRootEvent({
     deviceSecretKey: secretKey,
     rootScopeId,
@@ -371,10 +373,11 @@ async function publishDriveRootNow(
     publishedAt: nextDriveRootPublishedAt(rootScopeId, driveId, appKeyPubkey, options.publishedAt),
     publishedAtMs: options.publishedAtMs,
     authorizedAppKeyPubkeys: [...projected.activeAppKeyPubkeys, ...projected.recoveryPubkeys],
+    wrapForSigner: !privateLink,
     observed: profileDriveProjection.observations(
       rootScopeId,
       driveId,
-      new Set(writers),
+      new Set(share && !privateLink ? share.directWriters : writers),
     ),
   });
 
@@ -383,7 +386,7 @@ async function publishDriveRootNow(
   // echo arriving before it can include the newest local write.
   const retained = profileDriveProjection.add(
     rawEvent,
-    parseDriveRootEventForDevice(rawEvent, secretKey),
+    parseDriveRootEventForDevice(rawEvent, secretKey, share?.linkKeys),
   );
   // The worker keeps a root it was handed and sends it when it can, so no
   // relay is waited for. The hand-over itself is: this version counts as
@@ -391,15 +394,22 @@ async function publishDriveRootNow(
   // unpublished, and a page that is reloaded or closed in between publishes it
   // again when it next opens. Counting it published too early brought the
   // Drive back from relays without the last edits.
-  const publishing = publishEvent(rawEvent);
-  if (options.confirmStored) {
-    if (!await heldForSending(publishing)) return false;
-    const { confirmRelayEvent } = await import('../nostr/directQuery');
-    if (!await confirmRelayEvent(rawEvent.id)) return false;
-  } else if (options.awaitRelay) {
-    await publishing;
-  } else if (!await heldForSending(publishing)) {
-    return false;
+  if (privateLink && share) {
+    const room = share.rooms.find(item => item.epoch === share.epoch);
+    if (!room) return false;
+    const { publishGuestHead } = await import('./guestRooms');
+    await publishGuestHead(rootScopeId, room, privateLink, secretKey, rawEvent);
+  } else {
+    const publishing = publishEvent(rawEvent);
+    if (options.confirmStored) {
+      if (!await heldForSending(publishing)) return false;
+      const { confirmRelayEvent } = await import('../nostr/directQuery');
+      if (!await confirmRelayEvent(rawEvent.id)) return false;
+    } else if (options.awaitRelay) {
+      await publishing;
+    } else if (!await heldForSending(publishing)) {
+      return false;
+    }
   }
   if (retained) {
     // Run after this publish resolves so TreeRootRegistry can mark its local

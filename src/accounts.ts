@@ -22,6 +22,7 @@ export interface Account {
   name?: string;
   nsec?: string; // Only for nsec accounts
   nostrIdentityId?: string;
+  guest?: true;
   addedAt: number;
 }
 
@@ -186,6 +187,7 @@ function saveAccountsToStorage(accounts: Account[]) {
     name: a.name,
     nsec: a.nsec,
     nostrIdentityId: a.nostrIdentityId,
+    ...(a.guest && { guest: true }),
     addedAt: a.addedAt,
   }));
   localStorage.setItem(STORAGE_KEY_ACCOUNTS, JSON.stringify(data));

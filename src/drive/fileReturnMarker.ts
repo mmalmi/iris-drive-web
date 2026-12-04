@@ -48,6 +48,9 @@ function verifySignatures(marker: ReturnMarker): VerifiedReturn | null {
 function authorized(proof: VerifiedReturn, share: string, roster: ReturnType<typeof projectSharedFolderKeys>): boolean {
   const identity = (key: string) => roster.active_facets[key]?.profile_id ?? roster.tombstones[key]?.profile_id;
   const { event, value } = proof.request;
+  // A device can return its own upload without a public profile registration.
+  // This marker can suppress only revisions carrying its exact signed claim.
+  if (value.share === share && event.pubkey === proof.ownerKey && proof.receiptKey === proof.ownerKey) return true;
   return (
     value.share === share &&
     identity(proof.ownerKey) === value.owner &&

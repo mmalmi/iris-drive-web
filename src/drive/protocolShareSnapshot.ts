@@ -1,5 +1,6 @@
 import type { NostrIdentityRosterProjection, ShareAccessSnapshot, ShareMember, SharedFolder } from './protocolTypes';
 import { projectNostrIdentityRoster } from './protocolProfileProjection';
+import { isGuestGrant } from './guestLinkProtocol';
 import { shareRoleRank } from './protocolShareBase';
 
 export function snapshotMembers(access: ShareAccessSnapshot): Record<string, ShareMember> {
@@ -37,8 +38,9 @@ export function projectSharedFolderKeys(folder: SharedFolder): NostrIdentityRost
     profile_id: access.resource_id, active_facets: {}, tombstones: access.tombstones ?? {},
     secret_epochs: access.key_epochs ?? {}, accepted_op_ids: [], rejected_op_ids: [],
   };
+  const bearerKeys = new Set((access.grants ?? []).flatMap(grant => isGuestGrant(grant) && grant.target.type === 'pubkey' ? [grant.target.pubkey] : []));
   for (const [pubkey, device] of Object.entries(access.devices ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
-    if (projection.tombstones[pubkey]) continue;
+    if (projection.tombstones[pubkey] || bearerKeys.has(pubkey)) continue;
     const member = device.profile_id ? members[device.profile_id] : undefined;
     const roles = (access.grants ?? []).filter((grant) => grant.target.type === 'pubkey'
       && grant.target.pubkey === pubkey && grant.status === 'active').map((grant) => grant.role);

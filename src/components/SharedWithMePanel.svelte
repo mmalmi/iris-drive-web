@@ -77,6 +77,7 @@
   const ROLE_TEXT: Record<string, string> = { admin: 'Admin', editor: 'Can edit', reader: 'Can view' };
 
   function roleLabel(share: SharedWithMeRow): string {
+    if (share.local_role === 'reader' && 'can_comment' in share && share.can_comment) return 'Can comment';
     const known = ROLE_TEXT[share.local_role];
     if (known) return known;
     if ('local_role_label' in share && share.local_role_label) return share.local_role_label;

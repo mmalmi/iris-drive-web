@@ -78,7 +78,7 @@ export function addDirectRole(record: AcceptedShareRecord, id: string, role: Sha
 
 export function withdrawJoinLink(record: AcceptedShareRecord, role: LinkRole, key: Uint8Array, at: number): AcceptedShareRecord {
   const links = record.join_links ?? [];
-  const link = links.find(item => item.role === role);
+  const link = links.find(item => item.v === 1 && item.role === role);
   if (!link) return record;
   const pubkey = shareJoinLinkPubkey(link);
   const guests = { ...record.guest_access };

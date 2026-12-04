@@ -10,6 +10,7 @@ import { nostrStore, type NostrState } from '../../nostr/store';
 import { nostr } from '../../nostr/client';
 import { getCurrentNostrIdentitySession, getSecretKey } from '../../nostr/auth';
 import { acceptedShares, type AcceptedShareRecord } from '../../drive/shareLibrary';
+import { guestWritersChanged } from '../../drive/guestRooms';
 import { activeShareScope } from '../../drive/shareScope';
 import { accountsStore } from '../../accounts';
 import { createIdentityProfileNameStore } from '../../stores/identityProfile';
@@ -48,7 +49,7 @@ function currentAccess(
     return driveLiveAccess(session.profileId, session.rosterOps, deviceKey, deviceSecretKey, own);
   }
   const share = activeShareScope(scope, state, shares);
-  if (share) return shareLiveAccess(share.record.folder, deviceKey, deviceSecretKey);
+  if (share) return shareLiveAccess(share.record.folder, deviceKey, deviceSecretKey, share.linkKeys, share.guestWriters);
   return scope === state.npub ? accountLiveAccess(deviceSecretKey, own) : null;
 }
 
@@ -92,10 +93,11 @@ export function connectLive(options: ConnectLiveOptions): LiveConnection | null 
   // Access is worked out again only when what it depends on changed.
   let inputs: unknown[] = [];
   let shares: AcceptedShareRecord[] = [];
+  let guestVersion = 0;
   const follow = (): void => {
     const state = nostrStore.getState();
     const session = getCurrentNostrIdentitySession();
-    const next = [state.isLoggedIn, state.pubkey, shares, session, session?.rosterOps, ownName];
+    const next = [state.isLoggedIn, state.pubkey, shares, session, session?.rosterOps, ownName, guestVersion];
     if (next.length === inputs.length && next.every((value, index) => value === inputs[index])) return;
     inputs = next;
     access = currentAccess(place.scope, state, shares, deviceKey, deviceSecretKey, { name: ownName || 'Someone', npub: state.npub });
@@ -106,6 +108,7 @@ export function connectLive(options: ConnectLiveOptions): LiveConnection | null 
     shares = records;
     follow();
   });
+  const stopGuestWriters = guestWritersChanged.subscribe(version => { guestVersion = version; follow(); });
   const stopNostr = nostrStore.subscribe(() => follow());
 
   const profileId = getCurrentNostrIdentitySession()?.profileId;
@@ -153,6 +156,7 @@ export function connectLive(options: ConnectLiveOptions): LiveConnection | null 
       document.removeEventListener('visibilitychange', onVisibility);
       stopName();
       stopShares();
+      stopGuestWriters();
       stopNostr();
       channel.destroy();
     },

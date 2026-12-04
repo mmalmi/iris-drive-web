@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.46 - 2026-12-04
+
+- Create separate view and edit links for files and folders. New guests can open them while the owner is offline, and each link can be removed independently.
+- Docs, Sheets and Slides also offer a comment link. Reviewers can leave comments and replies on selected text, cells and slides.
+- Forms offer separate links for responding and editing questions. The form creator keeps the private response inbox.
+
 ## 0.1.45 - 2026-11-26
 
 - Uploading multiple files or folders, unpacking a ZIP archive, deleting a selection, restoring from Trash and adding photos to an album now update the Drive in batches instead of rewriting folders and deletion history once per item.

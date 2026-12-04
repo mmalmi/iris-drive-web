@@ -1,11 +1,14 @@
 import { get } from 'svelte/store';
 import { LinkType, type CID } from '@hashtree/core';
-import type { Event } from 'nostr-tools';
+import { generateSecretKey, type Event } from 'nostr-tools';
+import { bytesToHex } from '@noble/hashes/utils.js';
+import { checkpointSharedComments } from './commentHistory';
+import { guestGrants, linkMode, type GuestRole } from './guestLinkProtocol';
 import { nostr, nostrStore } from '../nostr';
 import { getCurrentNostrIdentitySession, getSecretKey } from '../nostr/auth';
 import { saveOwnTreeRoot } from '../nostr/trees';
 import { publishEvent } from '../lib/nostrPublish';
-import { isDocumentFolderName } from '../lib/documentNames';
+import { documentKind, isDocumentFolderName } from '../lib/documentNames';
 import { getTree } from '../store';
 import { getTreeRootSync, waitForTreeRoot } from '../stores/treeRoot';
 import { ownDisplayName } from './ownDisplayName';
@@ -25,6 +28,7 @@ import {
   revokeShareMember,
   setShareMemberRole,
   signShareAccessSnapshot,
+  setGuestLinkGrant,
 } from './shareAdmin';
 import {
   encodeShareJoinLink,
@@ -76,31 +80,44 @@ function storeRecord(record: AcceptedShareRecord): AcceptedShareRecord {
 }
 
 /** Share a folder or document of this Drive. Its current contents become the shared folder's first version. */
-export async function shareFromDrive(path: string[], displayName: string): Promise<AcceptedShareRecord> {
+export function shareFromDrive(path: string[], displayName: string): Promise<AcceptedShareRecord> {
+  const account = ownerContext().session.appKeyPubkey;
+  return serializeAccessChange(async () => {
+    if (ownerContext().session.appKeyPubkey !== account) throw new Error('The active account changed');
+    return makeShareFromDrive(path, displayName);
+  });
+}
+
+async function makeShareFromDrive(path: string[], displayName: string): Promise<AcceptedShareRecord> {
   const { session, secretKey } = ownerContext();
   const sourcePath = path.join('/');
   if (!sourcePath) throw new Error('Choose a folder to share');
-  const overlapping = ownRecords(session.profileId).some((record) => {
+  const overlapping = ownRecords(session.profileId).find((record) => {
     const source = record.folder.source_path;
     return record.folder.owner_profile_id === session.profileId && source
       && (source === sourcePath || source.startsWith(`${sourcePath}/`) || sourcePath.startsWith(`${source}/`));
   });
+  if (overlapping?.folder.source_path === sourcePath) return overlapping;
   if (overlapping) throw new Error('This is already part of a shared folder');
 
   const tree = getTree();
   const driveRoot = getTreeRootSync(session.profileId, DRIVE_ID)
     ?? await waitForTreeRoot(session.profileId, DRIVE_ID, 15_000);
   const entry = driveRoot ? await tree.resolvePath(driveRoot, path) : null;
-  if (!entry || entry.type !== LinkType.Dir) throw new Error('Only folders and documents can be shared');
+  if (!entry) throw new Error('This item is no longer in Drive');
 
   const name = path[path.length - 1]!;
   let shareRoot: CID = entry.cid;
-  if (isDocumentFolderName(name)) {
+  const wrapped = entry.type !== LinkType.Dir || isDocumentFolderName(name);
+  if (wrapped) {
+    const parent = path.length === 1 ? driveRoot : (await tree.resolvePath(driveRoot!, path.slice(0, -1)))?.cid;
+    const listed = parent && (await tree.listDirectory(parent)).find(item => item.name === name);
+    if (!listed) throw new Error('This item is no longer in Drive');
     const { cid: empty } = await tree.putDirectory([]);
     shareRoot = await mutateProfileDriveRoot(tree, empty, {
       type: 'set-entry',
       path: name,
-      entry: { cid: entry.cid, size: 0, type: LinkType.Dir },
+      entry: { cid: listed.cid, type: listed.type, size: listed.size, meta: listed.meta },
     }, { recordTombstones: false });
   }
 
@@ -125,6 +142,7 @@ export async function shareFromDrive(path: string[], displayName: string): Promi
     folder,
     shortcuts: [],
     join_links: [],
+    ...(wrapped && { root_item: name }),
   });
   if (!saveOwnTreeRoot(folder.share_id, DRIVE_ID, shareRoot)) throw new Error('Could not save the shared folder');
   await publishEvent(signShareAccessSnapshot(secretKey, folder));
@@ -134,35 +152,82 @@ export async function shareFromDrive(path: string[], displayName: string): Promi
 /** Read an existing link without changing access. */
 export function joinLinkUrl(
   record: AcceptedShareRecord,
-  role: ShareJoinLink['role'],
-  options: { doc?: string; origin?: string } = {},
+  role: GuestRole,
+  options: { doc?: string; origin?: string; version?: 1 | 2 } = {},
 ): string | null {
-  const link = record.join_links?.find((item) => item.role === role);
-  if (!link) return null;
+  const link = record.join_links?.find(item => item.v === (options.version ?? 2) && linkMode(item) === role);
+  if (!link || record.pending_link?.key === link.key) return null;
+  if (link.v === 2 && guestGrants(record.folder).get(shareJoinLinkPubkey(link)) !== role) return null;
   const source = record.folder.source_path.split('/').at(-1);
-  const doc = options.doc ?? (isDocumentFolderName(source) ? source : undefined);
+  const doc = options.doc ?? record.root_item ?? (isDocumentFolderName(source) ? source : undefined);
   return encodeShareJoinLink({ ...link, ...(doc ? { doc } : {}) }, options.origin ?? 'https://drive.iris.to');
 }
 
-export function createJoinLink(shareId: NostrIdentityId, role: ShareJoinLink['role']): Promise<void> {
-  return changeAccess(shareId, (record) => {
-    const { session } = ownerContext();
+export function createJoinLink(shareId: NostrIdentityId, mode: GuestRole): Promise<void> {
+  const { session } = ownerContext();
+  return serializeAccessChange(async () => {
+    const { session: active, secretKey } = ownerContext();
+    if (session.appKeyPubkey !== active.appKeyPubkey) throw new Error('The active account changed');
+    const record = await finishPendingLink(shareId, secretKey);
     if (!sharedFolderAppKeyCanAdmin(record.folder, projectSharedFolderKeys(record.folder), session.appKeyPubkey)) {
       throw new Error('Only an admin can create a sharing link');
     }
-    if (record.join_links?.some((item) => item.role === role)) return record;
+    const kind = documentKind(record.root_item ?? record.folder.source_path.split('/').at(-1));
+    if (mode === 'commenter' && !['document', 'sheet', 'slides'].includes(kind ?? '')) {
+      throw new Error('Comment links apply to documents, sheets and slides');
+    }
+    const existing = record.join_links?.find(item => item.v === 2 && linkMode(item) === mode
+      && guestGrants(record.folder).get(shareJoinLinkPubkey(item)) === mode);
+    if (existing) return;
     const link: ShareJoinLink = {
-      v: 1,
-      guest: true,
-      share_id: shareId,
-      owner_profile_id: record.folder.owner_profile_id,
-      admin: session.appKeyPubkey,
-      name: record.folder.display_name,
-      role,
-      key: Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, '0')).join(''),
+      v: 2, guest: true, share_id: shareId, owner_profile_id: record.folder.owner_profile_id,
+      admin: session.appKeyPubkey, name: record.folder.display_name, role: mode === 'editor' ? 'editor' : 'reader',
+      ...(mode === 'commenter' && { comment: true }), key: bytesToHex(generateSecretKey()),
     };
-    return { ...record, join_links: [...(record.join_links ?? []), link] };
+    await checkpointGuestRoots(record);
+    const current = ownRecord(shareId);
+    const folder = setGuestLinkGrant(current.folder, secretKey, shareJoinLinkPubkey(link), mode, now());
+    await retainCommentsForChange(current, folder, secretKey);
+    storeRecord({ ...current, folder, join_links: [...(current.join_links ?? []).filter(old => old.v !== 2 || linkMode(old) !== mode), link],
+      pending_link: { mode, key: link.key } });
+    await finishPendingLink(shareId, secretKey);
   });
+}
+
+async function checkpointGuestRoots(record: AcceptedShareRecord): Promise<void> {
+  if (![...guestGrants(record.folder).values()].includes('editor')) return;
+  const { checkpointGuestDrive } = await import('./guestCheckpoint');
+  await checkpointGuestDrive(record.share_id);
+}
+
+async function publishLinkChange(shareId: string, key: Uint8Array) {
+  const latest = ownRecord(shareId);
+  const { publishConfirmedEvent } = await import('../lib/relayHolds');
+  // Clients that see the new ACL must also have a root wrapped for its current keys.
+  if (!await republishShareRoot(shareId, true)) throw new Error('Could not store the shared files. Try again when connected.');
+  await publishConfirmedEvent(signShareAccessSnapshot(key, latest.folder));
+}
+
+/** Persist the intended change before publishing so reconnects reuse the same grant and epoch. */
+async function finishPendingLink(shareId: string, key: Uint8Array): Promise<AcceptedShareRecord> {
+  const pending = ownRecord(shareId).pending_link;
+  if (!pending) return ownRecord(shareId);
+  await publishLinkChange(shareId, key);
+  const record = ownRecord(shareId);
+  return storeRecord({
+    ...record,
+    ...(pending.removing && { join_links: record.join_links?.filter(link => link.key !== pending.key) }),
+    pending_link: undefined,
+  });
+}
+
+async function retainCommentsForChange(record: AcceptedShareRecord, next: AcceptedShareRecord['folder'], key: Uint8Array) {
+  const identity = ownerContext().session.appKeyPubkey;
+  await checkpointSharedComments(record, next, key);
+  refreshAcceptedShares();
+  if (ownerContext().session.appKeyPubkey !== identity || ownRecord(record.share_id).folder.access?.updated_at !== record.folder.access?.updated_at) {
+    throw new Error('Sharing permissions changed. Try again.');
+  }
 }
 
 async function saveAccessChange(record: AcceptedShareRecord, next: AcceptedShareRecord): Promise<void> {
@@ -187,6 +252,7 @@ async function saveAccessChange(record: AcceptedShareRecord, next: AcceptedShare
       }
     }
   }
+  if (folder !== record.folder) await retainCommentsForChange(record, folder, secretKey);
   storeRecord(next);
   if (folder === record.folder) return;
   // Publishing resolves once the event is stored for sending; the publisher
@@ -203,7 +269,7 @@ async function saveAccessChange(record: AcceptedShareRecord, next: AcceptedShare
  * members makes it forget the one it had; no relay is waited for, because
  * someone just let in is looking at a spinner until this goes out.
  */
-async function republishShareRoot(shareId: NostrIdentityId): Promise<boolean> {
+async function republishShareRoot(shareId: NostrIdentityId, confirmStored = false): Promise<boolean> {
   const before = getTreeRootSync(shareId, DRIVE_ID);
   try {
     const { resolveDriveRootProjectionNow } = await import('../stores/treeRootResolver');
@@ -214,36 +280,53 @@ async function republishShareRoot(shareId: NostrIdentityId): Promise<boolean> {
   const root = getTreeRootSync(shareId, DRIVE_ID) ?? before;
   if (!root?.key) return false;
   const { publishNostrIdentityDriveRootIfAvailable } = await import('./profileDriveRootPublish');
-  return publishNostrIdentityDriveRootIfAvailable(DRIVE_ID, root, { rootScopeId: shareId });
+  return publishNostrIdentityDriveRootIfAvailable(DRIVE_ID, root, { rootScopeId: shareId, confirmStored });
 }
 
 /** Serialize membership and link changes so a queued join sees the latest link and grants. */
 let accessChanges: Promise<void> = Promise.resolve();
-function serializeAccessChange(change: () => Promise<void>): Promise<void> {
+function serializeAccessChange<T>(change: () => Promise<T>): Promise<T> {
   const run = () => {
     refreshAcceptedShares();
     return change();
   };
   const changed = accessChanges.then(async () => {
-    if (navigator.locks) await navigator.locks.request('iris-drive/owner-access', run);
-    else await run();
+    if (navigator.locks) return navigator.locks.request('iris-drive/owner-access', run);
+    return run();
   });
-  accessChanges = changed.catch(() => undefined);
+  accessChanges = changed.then(() => undefined, () => undefined);
   return changed;
 }
 
 function changeAccess(shareId: string, apply: (record: AcceptedShareRecord, key: Uint8Array) => AcceptedShareRecord): Promise<void> {
   const { session } = ownerContext();
-  return serializeAccessChange(() => {
+  return serializeAccessChange(async () => {
     const current = ownerContext();
     if (current.session.appKeyPubkey !== session.appKeyPubkey) throw new Error('The active account changed');
-    const record = ownRecord(shareId);
+    const record = await finishPendingLink(shareId, current.secretKey);
     return saveAccessChange(record, apply(record, current.secretKey));
   });
 }
 
-export function removeJoinLink(shareId: NostrIdentityId, role: ShareJoinLink['role']): Promise<void> {
-  return changeAccess(shareId, (record, key) => withdrawJoinLink(record, role, key, now()));
+export function removeJoinLink(shareId: NostrIdentityId, mode: GuestRole, version: 1 | 2 = 2): Promise<void> {
+  if (version === 1) {
+    if (mode === 'commenter') return Promise.resolve();
+    return changeAccess(shareId, (record, key) => withdrawJoinLink(record, mode, key, now()));
+  }
+  const { session } = ownerContext();
+  return serializeAccessChange(async () => {
+    const { session: active, secretKey } = ownerContext();
+    if (session.appKeyPubkey !== active.appKeyPubkey) throw new Error('The active account changed');
+    const record = await finishPendingLink(shareId, secretKey);
+    const link = record.join_links?.find(item => item.v === 2 && linkMode(item) === mode);
+    if (!link) return;
+    await checkpointGuestRoots(record);
+    const current = ownRecord(shareId);
+    const folder = setGuestLinkGrant(current.folder, secretKey, shareJoinLinkPubkey(link), null, now());
+    await retainCommentsForChange(current, folder, secretKey);
+    storeRecord({ ...current, folder, pending_link: { mode, key: link.key, removing: true } });
+    await finishPendingLink(shareId, secretKey);
+  });
 }
 
 export function changeShareMemberRole(shareId: NostrIdentityId, profileId: NostrIdentityId, role: ShareRole): Promise<void> {
@@ -319,7 +402,7 @@ export function approveJoinRequest(event: Event): Promise<void> {
   return serializeAccessChange(async () => {
     const { session, secretKey } = ownerContext();
     for (const record of ownRecords(session.profileId)) {
-      const link = record.join_links?.find((item) => shareJoinLinkPubkey(item) === event.pubkey);
+      const link = record.join_links?.find((item) => item.v === 1 && shareJoinLinkPubkey(item) === event.pubkey);
       if (!link) continue;
       const request = shareRecipientsFromJoinRequest(link, event);
       if (link.guest) {
@@ -349,7 +432,7 @@ export function watchJoinRequests(): () => void {
   const refresh = () => {
     const session = getCurrentNostrIdentitySession();
     const pubkeys = session?.status === 'active' && nostrStore.getState().pubkey === session.appKeyPubkey
-      ? ownRecords(session.profileId).flatMap((record) => (record.join_links ?? []).map(shareJoinLinkPubkey)).sort()
+      ? ownRecords(session.profileId).flatMap((record) => (record.join_links ?? []).filter(link => link.v === 1).map(shareJoinLinkPubkey)).sort()
       : [];
     const key = pubkeys.join(',');
     if (key === watched) return;

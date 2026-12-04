@@ -322,14 +322,15 @@
       routeScope: photo.scope,
       isPermalink: false,
     });
-    const general = linkTargetAt({
+    const where = {
       scope: photo.scope,
       treeName: DRIVE_TREE_NAME,
       path: photo.path,
       profileId: ownProfileId,
       records: $acceptedShares,
-    });
-    if (primary) openShareModal(primary.url, secondary?.url ?? null, null, true, general);
+    };
+    const people = canWrite(photo.scope) ? sharePeopleTarget(where) : null;
+    if (primary) openShareModal(primary.url, secondary?.url ?? null, people, true, linkTargetAt(where));
   }
 
   async function downloadChosen() {

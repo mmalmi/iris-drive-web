@@ -18,7 +18,9 @@ import { getTree } from '../store';
 import { getTreeRootSync, subscribeToTreeRoot } from '../stores/treeRoot';
 import { getWorkerAdapter } from '../workerAdapter';
 import { projectNostrIdentityRoster, sharedFolderKeyRecipientPubkeys } from './protocol';
-import { acceptedShares } from './shareLibrary';
+import { acceptedShares, isOwnShare } from './shareLibrary';
+import { guestGrants } from './guestLinkProtocol';
+import { activeGuestLinks, shareJoinLinkPubkey } from './shareJoinLink';
 import {
   buildLinkShareNotes,
   editRoomOf,
@@ -149,7 +151,9 @@ function membersOf(record: LinkShare, me: Account): { share: string; inner: stri
   const source = linkSource(record, shares);
   const share = shares.find((item) => item.share_id === source.scope && item.local_profile_id === me.profile);
   if (!share) return null;
-  const devices = sharedFolderKeyRecipientPubkeys(share.folder).filter((pubkey) => !me.devices.has(pubkey));
+  // Notify each active bearer key once, without discovering or tagging a guest device.
+  const devices = [...new Set([...sharedFolderKeyRecipientPubkeys(share.folder), ...guestGrants(share.folder).keys()])]
+    .filter(pubkey => !me.devices.has(pubkey)).sort();
   return { share: share.share_id, inner: source.path, devices };
 }
 
@@ -225,14 +229,19 @@ export async function setLinkAccess(subject: LinkSubject, mode: LinkAccess | 'of
     access,
     at: Math.max(Date.now(), (current?.at ?? 0) + 1),
   };
-  if (mode === 'edit') {
-    // The first guest must be able to open the document after the owner has left.
+  if (access === 'link') {
+    // A first-time visitor cannot fetch missing blocks from a closed Drive.
     const copy = await getWorkerAdapter()?.pushToBlossom(content.cid.hash, content.cid.key, draft.tree);
-    if (!copy || copy.failed || !(copy.pushed || copy.skipped)) throw new Error('The document has not finished uploading. Try sharing again when connected.');
+    if (!copy || copy.failed || !(copy.pushed || copy.skipped)) throw new Error('This item has not finished uploading. Try sharing again when connected.');
     ensureCurrent();
   }
-  const record: LinkShare = { ...draft, key: await publish(draft, content.cid, mode === 'edit') };
+  const record: LinkShare = { ...draft, key: await publish(draft, content.cid, access === 'link') };
   ensureCurrent();
+  if (access === 'link') {
+    const { confirmPublishedLink } = await import('./publishedLinkReceipt');
+    await confirmPublishedLink(me.pubkey, record.tree, record.key, content.cid);
+    ensureCurrent();
+  }
   const retired = current?.edit && queueEditPolicy(current, false);
   if (mode === 'edit') {
     if (!isTreeLinkKey(record.key)) throw new Error('The document link is not ready yet');
@@ -373,6 +382,7 @@ export function watchLinkShares(): () => void {
   const roots = new Map<string, () => void>();
   let stopNotes: (() => void) | null = null;
   let notesFor = '';
+  const bearerNotes = new Map<string, () => void>();
   let toldOthers = '';
   const toldMembers = new Map<string, string>();
   let waiting: Event[] = [];
@@ -426,11 +436,11 @@ export function watchLinkShares(): () => void {
   };
 
   /** A note this device can read: from its own account, or from an admin of a shared folder it is in. */
-  const takeIn = (event: Event): boolean => {
+  const takeIn = (event: Event, bearerKey?: Uint8Array): boolean => {
     const me = account();
     if (!me) return true;
-    const own = readLinkShareNote(event, me.secretKey, { profile: me.profile, devices: me.devices });
-    const record = own ?? readShareLinkNote(event, me.secretKey, me.profile, get(acceptedShares));
+    const own = !bearerKey && readLinkShareNote(event, me.secretKey, { profile: me.profile, devices: me.devices });
+    const record = own || readShareLinkNote(event, bearerKey ?? me.secretKey, me.profile, get(acceptedShares));
     if (record) {
       // Only news is stored: storing wakes refresh, which reads waiting notes again.
       const items = get(linkShares);
@@ -477,6 +487,25 @@ export function watchLinkShares(): () => void {
         stopNotes = () => sub.stop();
       }
     }
+    const bearerKeys = new Set<string>();
+    for (const share of shares) {
+      if (!me || share.local_profile_id !== me.profile || isOwnShare(share)) continue;
+      for (const link of activeGuestLinks(share)) {
+        const pubkey = shareJoinLinkPubkey(link);
+        bearerKeys.add(pubkey);
+        if (bearerNotes.has(pubkey)) continue;
+        const key = fromHex(link.key);
+        const sub = nostr.subscribe({ kinds: [KIND_DRIVE_ROOT], '#l': [SHARE_LINK_LABEL], '#p': [pubkey] },
+          { closeAfterHistory: false });
+        sub.on('event', event => { takeIn(event, key); });
+        bearerNotes.set(pubkey, () => sub.stop());
+      }
+    }
+    for (const [pubkey, stop] of bearerNotes) {
+      if (bearerKeys.has(pubkey)) continue;
+      stop();
+      bearerNotes.delete(pubkey);
+    }
     if (waiting.length > 0) {
       const pending = waiting;
       waiting = [];
@@ -512,6 +541,7 @@ export function watchLinkShares(): () => void {
     stopSession();
     for (const stop of roots.values()) stop();
     stopNotes?.();
+    for (const stop of bearerNotes.values()) stop();
     if (timer) clearTimeout(timer);
   };
 }

@@ -59,9 +59,9 @@
   let error = $state('');
 
   const HINT: Record<Mode, string> = {
-    off: 'No published link to this item.',
-    link: 'Anyone with the link can view it without signing in',
-    edit: 'Anyone with the edit link can contribute without signing in',
+    off: 'This item is unpublished.',
+    link: 'Anyone with the link can view this while your Drive is closed.',
+    edit: 'Anyone with the edit link can edit this document while your Drive is closed.',
     public: 'Anyone can find it and view it',
   };
   const STATE: Record<Exclude<Mode, 'off'>, string> = { link: 'Anyone with the link can view', edit: 'Anyone with the link can edit', public: 'Anyone can find it and view it' };
@@ -126,8 +126,7 @@
 {/snippet}
 
 {#if subject && canChange}
-  <div class="space-y-2 border-t border-surface-2 pt-4" data-testid="general-access">
-    <h3 class="text-sm font-medium text-text-1">Web publishing</h3>
+  <div class="space-y-2 border-t border-surface-2 pt-4 first:border-t-0 first:pt-0" data-testid="general-access">
     <div class="flex items-center gap-3">
       <span class="{ICON[access]} text-lg text-text-2 shrink-0"></span>
       <select
@@ -189,7 +188,6 @@
   </div>
 {:else if subject && (access !== 'off' || through)}
   <div class="space-y-2 border-t border-surface-2 pt-4" data-testid="general-access">
-    <h3 class="text-sm font-medium text-text-1">Web publishing</h3>
     {#if access !== 'off'}
       <p class="flex items-center gap-3 text-sm text-text-2" data-testid="general-access-state">
         <span class="{ICON[access]} text-lg shrink-0"></span>

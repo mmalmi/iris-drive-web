@@ -1,15 +1,12 @@
 <script lang="ts">
-  /**
-   * Send: who may answer, and the form's link. Opening it gives the form a
-   * link of its own if it has none ("Anyone with the link can view"), so the
-   * form can be sent at once; the link opens the questions, never the answers.
-   */
-  import { onMount } from 'svelte';
+  /** Respondent access and the audience allowed to send answers. */
   import type * as Y from 'yjs';
   import CopyText from '@iris/svelte-ui/CopyText.svelte';
   import Modal from '../ui/Modal.svelte';
   import { nostrStore } from '../../nostr';
   import { routeStore } from '../../stores';
+  import { createJoinLink, joinLinkUrl, shareFromDrive } from '../../drive/shareOwner';
+  import { sharePeopleTarget } from '../../drive/sharePeople';
   import { acceptedShares } from '../../drive/shareLibrary';
   import { activeNostrIdentityRootScope } from '../../drive/profileRoute';
   import { canSetLinkAccess, linkShareOf, linkShares, linkShareUrl, linkSubjectAt, linkTargetAt } from '../../drive/linkShares';
@@ -19,21 +16,28 @@
     ydoc: Y.Doc;
     form: FormData;
     title: string;
+    save: () => Promise<void>;
+    onShareForm: () => void;
     onclose: () => void;
   }
-  let { ydoc, form, title, onclose }: Props = $props();
+  let { ydoc, form, title, save, onShareForm, onclose }: Props = $props();
 
   let profileId = $derived(activeNostrIdentityRootScope($nostrStore));
-  let target = $derived(linkTargetAt({
-    scope: $routeStore.npub,
-    treeName: $routeStore.treeName,
-    path: $routeStore.path,
-    profileId,
-    records: $acceptedShares,
-  }));
+  let location = $derived({
+    scope: $routeStore.npub, treeName: $routeStore.treeName, path: $routeStore.path,
+    profileId, records: $acceptedShares,
+  });
+  let target = $derived(linkTargetAt(location));
+  let people = $derived(sharePeopleTarget(location));
+  let managedShare = $derived(people?.kind === 'share' ? $acceptedShares.find(item =>
+    item.share_id === people?.shareId && item.local_profile_id === profileId) : undefined);
+  let directForm = $derived(people?.kind === 'drive' || (managedShare && people?.kind === 'share'
+    && people.docPath?.length === 1 && (managedShare.root_item ?? managedShare.folder.source_path.split('/').at(-1)) === people.doc));
+  // A form inside a larger share needs its own respondent URL, scoped to the form.
   let subject = $derived(target ? linkSubjectAt(target, profileId, $acceptedShares) : null);
-  let own = $derived(subject ? linkShareOf(subject.path, profileId, $linkShares, subject.share) : null);
-  let link = $derived(own && own.access !== 'off' && (own.access === 'public' || own.key) ? linkShareUrl(own) : null);
+  let publication = $derived(subject ? linkShareOf(subject.path, profileId, $linkShares, subject.share) : null);
+  let link = $derived(directForm ? (managedShare ? joinLinkUrl(managedShare, 'reader') : null)
+    : publication && publication.access !== 'off' && (publication.access === 'public' || publication.key) ? linkShareUrl(publication) : null);
   let canLink = $derived(!!target && canSetLinkAccess(target, profileId, $nostrStore.pubkey, $acceptedShares));
   let busy = $state(false);
   let error = $state('');
@@ -43,8 +47,15 @@
     busy = true;
     error = '';
     try {
-      const { setLinkAccess } = await import('../../drive/linkShareSync');
-      await setLinkAccess(subject, 'link');
+      await save();
+      if (directForm && people) {
+        if (people.kind === 'drive') onShareForm();
+        const id = people.kind === 'share' ? people.shareId : (await shareFromDrive(people.path, people.name)).share_id;
+        await createJoinLink(id, 'reader');
+      } else {
+        const { setLinkAccess } = await import('../../drive/linkShareSync');
+        await setLinkAccess(subject, 'link');
+      }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Could not make a link';
     } finally {
@@ -52,9 +63,7 @@
     }
   }
 
-  onMount(() => {
-    if (canLink && !link) void makeLink();
-  });
+
 
   function setWho(who: Who): void {
     updateForm(ydoc, { who });
@@ -110,7 +119,7 @@
     {:else if busy}
       <p class="text-sm text-text-2 flex items-center gap-2"><span class="i-lucide-loader-2 animate-spin"></span>Making a link…</p>
     {:else if canLink}
-      <button class="btn-ghost" onclick={() => void makeLink()} data-testid="form-make-link">Make a link</button>
+      <button class="btn-ghost" onclick={() => void makeLink()} data-testid="form-make-link">Create response link</button>
     {:else}
       <p class="text-sm text-text-2">Ask whoever shared this folder with you to send the form's link.</p>
     {/if}

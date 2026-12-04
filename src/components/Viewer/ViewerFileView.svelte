@@ -6,6 +6,7 @@
   import { deleteEntry } from '../../actions';
   import { nostrStore, npubToPubkey } from '../../nostr';
   import { acceptedShares } from '../../drive/shareLibrary';
+  import { sharePeopleTarget } from '../../drive/sharePeople';
   import { activeNostrIdentityRootScope } from '../../drive/profileRoute';
   import { itemAccess } from '../../drive/itemAccess';
   import { linkShares, linkTargetAt } from '../../drive/linkShares';
@@ -327,14 +328,15 @@
 
   function handleShare() {
     const [primary, secondary] = shareLinks;
-    const general = routeIsPermalink ? null : linkTargetAt({
+    const where = {
       scope: routeNpub,
       treeName: routeTreeName,
       path: routePath,
       profileId: activeNostrIdentityRootScope($nostrStore),
       records: $acceptedShares,
-    });
-    if (primary) openShareModal(primary.url, secondary?.url ?? null, null, true, general);
+    };
+    const people = canEdit && !routeIsPermalink ? sharePeopleTarget(where) : null;
+    if (primary) openShareModal(primary.url, secondary?.url ?? null, people, true, routeIsPermalink ? null : linkTargetAt(where));
   }
 
   function openImport() {

@@ -35,3 +35,26 @@ test('rich text survives a saved Yjs document reopening with collaboration enabl
     elements.forEach(element => element.remove());
   }
 });
+
+test('link comment anchors follow text changes and selecting them cannot write to a read-only document', async () => {
+  const { documentCommentAnchor, goToDocumentComment } = await import('../src/lib/comments/sharedDocumentAnchor');
+  const doc = new Y.Doc();
+  const element = document.createElement('div');
+  document.body.append(element);
+  const { editor, commentsStore } = createYjsTiptapEditor({ element, ydoc: doc, canEdit: true,
+    handleImageUpload: () => {}, resolveImageSrc: () => {}, onCommentsState: () => {} });
+  try {
+    editor.commands.setContent('<p>Bring sandwiches.</p>');
+    editor.commands.setTextSelection({ from: 7, to: 17 });
+    const anchor = documentCommentAnchor(editor);
+    expect(anchor).toMatchObject({ kind: 'document', quote: 'sandwiches' });
+    editor.commands.insertContentAt(1, 'Please ');
+    editor.setEditable(false);
+    const before = Y.encodeStateAsUpdate(doc);
+    goToDocumentComment(editor, anchor!);
+    const { from, to } = editor.state.selection;
+    expect(from).toBe(14);
+    expect(editor.state.doc.textBetween(from, to)).toBe('sandwiches');
+    expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+  } finally { commentsStore.destroy(); editor.destroy(); doc.destroy(); element.remove(); }
+});

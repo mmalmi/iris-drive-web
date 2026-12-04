@@ -327,7 +327,7 @@ test.describe('live collaboration', () => {
     }
   });
 
-  test('someone removed from the shared folder stops seeing presence and live edits', async ({ page, browser, relayUrl }) => {
+  test('removing an edit link ends live edits and presence for its guests', async ({ page, browser, relayUrl }) => {
     const { guest, guestContext } = await openTogether(page, browser, relayUrl, async (owner) => {
       await createDocument(owner, 'Minutes');
       await typeInDocument(owner, 'Agenda.');
@@ -343,7 +343,9 @@ test.describe('live collaboration', () => {
 
       // The owner removes the guest: a new key epoch the guest cannot open.
       await page.getByTestId('document-share').click();
-      await page.getByTestId('share-people-remove').click();
+      const permission = page.getByRole('group', { name: 'Can edit', exact: true });
+      await permission.getByRole('button', { name: 'Remove link' }).click();
+      await expect(permission.getByRole('button', { name: 'Create link' })).toBeVisible();
       await expect(page.getByTestId('share-people-member')).toHaveCount(1, { timeout: 30_000 });
       await page.keyboard.press('Escape');
       // The owner stops showing the guest at once.

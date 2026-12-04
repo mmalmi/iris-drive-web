@@ -1,3 +1,4 @@
+import { openWebPublishing } from './share-dialog.helpers';
 // Each file and folder in the list has a menu of what can be done with it:
 // from its ⋮ button, a right click, the menu key or Shift+F10. On a phone it
 // rises from the bottom as the New menu does; a long press there chooses the
@@ -139,6 +140,7 @@ test.describe('the menu of a row', () => {
 
     // Anyone with the link: that link.
     await (await openRowMenu(page, 'notes.txt')).getByRole('menuitem', { name: 'Share' }).click();
+    await openWebPublishing(page);
     await page.getByTestId('general-access-select').selectOption('link');
     await page.getByTestId('general-access-link').click({ timeout: 30_000 });
     const link = await clipboard();
@@ -153,6 +155,32 @@ test.describe('the menu of a row', () => {
     await expect(fileRow(page, 'Copy of notes.txt')).toBeVisible({ timeout: 30_000 });
     await fileRow(page, 'Copy of notes.txt').getByRole('link').dblclick();
     await expect(page.locator('pre')).toContainText('Buy bread', { timeout: 30_000 });
+  });
+
+  test('Copy link uses the viewer permission and never hands out the editor link', async ({ page, relayUrl }) => {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await startInMyDrive(page, relayUrl);
+    await uploadIntoFolder(page, { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Lunch') });
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+    const menuAction = async (label: string) => (await openRowMenu(page, 'notes.txt')).getByRole('menuitem', { name: label, exact: true }).click();
+    await menuAction('Share');
+    const editors = page.getByRole('group', { name: 'Can edit', exact: true });
+    await editors.getByRole('button', { name: 'Create link' }).click();
+    await editors.getByRole('button', { name: 'Copy link' }).click({ timeout: 45_000 });
+    const editor = await clipboard();
+    await page.keyboard.press('Escape');
+    await menuAction('Copy link');
+    await expect.poll(async () => (await clipboard()) === editor).toBe(false);
+    await menuAction('Share');
+    const viewers = page.getByRole('group', { name: 'Can view', exact: true });
+    await viewers.getByRole('button', { name: 'Create link' }).click();
+    await viewers.getByRole('button', { name: 'Copy link' }).click({ timeout: 45_000 });
+    const view = await clipboard();
+    expect(view === editor).toBe(false);
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => navigator.clipboard.writeText(''));
+    await menuAction('Copy link');
+    await expect.poll(async () => (await clipboard()) === view).toBe(true);
   });
 
   test('can delete from a row menu that overlaps an Undo notification', async ({ page, relayUrl }, testInfo) => {

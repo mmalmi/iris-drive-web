@@ -25,8 +25,7 @@
   /**
    * `peopleTarget` adds inviting people, which the dialog opens on unless
    * `startWithPeople` is false: sharing is about people first, as elsewhere.
-   * `generalTarget` adds General access for a single file, which cannot be
-   * shared with people.
+   * `generalTarget` provides website publishing controls for standalone file views.
    */
   export function open(
     shareUrl: string,
@@ -84,7 +83,7 @@
   import { activeNostrIdentityRootScope } from '../../drive/profileRoute';
   import { nostrStore } from '../../nostr';
   import { COPY_NAME_PARAM } from '../../lib/shareUrls';
-  import { documentTitle, isDocumentFolderName } from '../../lib/documentNames';
+  import { documentKind, documentTitle, isDocumentFolderName } from '../../lib/documentNames';
 
   /** The address without its query, which changes when a link key is added. */
   const place = (hash: string) => hash.replace(/^#/, '').split('?')[0];
@@ -132,6 +131,7 @@
       ?? (/^(nhash|npub)1/.test(last) ? '' : last);
     return isDocumentFolderName(name) ? documentTitle(name) : name;
   });
+  let sharingForm = $derived(documentKind(people?.kind === 'drive' ? people.path.at(-1) : people?.doc) === 'form');
   let closeButton: HTMLButtonElement | undefined = $state();
 
   // The keyboard starts in the dialog, on its way out.
@@ -212,9 +212,9 @@
           <span class="i-lucide-x text-lg"></span>
         </button>
       </div>
-      {#if people}
+      {#if people && !(sharingForm && showPeople)}
         <div class="grid grid-cols-2 gap-2 px-4 pt-3">
-          {#each [[true, 'Manage access'], [false, linkVariants.length > 1 ? 'View link' : 'Read-only copy']] as [value, label] (label)}
+          {#each [[true, 'Manage access'], [false, linkVariants.length > 1 ? 'Copy address' : 'Read-only copy']] as [value, label] (label)}
             <button
               class={`rounded-md border px-3 py-2 text-sm font-medium transition-colors ${
                 value === showPeople ? 'border-accent bg-accent/10 text-text-1' : 'border-surface-3 text-text-3'

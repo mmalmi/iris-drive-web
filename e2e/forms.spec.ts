@@ -23,10 +23,11 @@ async function createForm(page: Page, title: string): Promise<void> {
 async function sendLink(page: Page, who: 'anyone' | 'network' = 'anyone'): Promise<string> {
   await page.getByTestId('form-send').click();
   await page.getByTestId(`form-who-${who}`).check();
-  await expect(page.getByTestId('form-link')).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('form-make-link').click();
+  await expect(page.getByTestId('form-link')).toBeVisible({ timeout: 45_000 });
   await page.getByTestId('form-link').click();
   const link = await page.evaluate(() => navigator.clipboard.readText());
-  expect(link).toMatch(/^https:\/\/drive\.iris\.to\/#\/npub1[a-z0-9]+\/.+\.irisform\?k=[0-9a-f]+$/);
+  expect(new URL(link).hash.startsWith('#/share-join/')).toBe(true);
   await page.keyboard.press('Escape');
   return link;
 }
@@ -34,6 +35,9 @@ async function sendLink(page: Page, who: 'anyone' | 'network' = 'anyone'): Promi
 /** Opens the form's link in `page` until its questions show, reloading while its newest version is on the way. */
 async function openForm(page: Page, link: string, question: string): Promise<void> {
   await page.goto(onThisOrigin(page, link));
+  const open = page.getByTestId('share-join-guest');
+  await expect(open.or(page.getByTestId('form-fill'))).toBeVisible({ timeout: 30_000 });
+  if (await open.isVisible()) await open.click();
   const shown = page.getByTestId('form-fill').getByText(question, { exact: true }).first();
   try {
     await expect(shown).toBeVisible({ timeout: 15_000 });
@@ -84,6 +88,9 @@ test.describe('forms', () => {
     await page.getByTestId('form-tab-responses').click();
     await expect(page.getByTestId('form-results-empty')).toBeVisible({ timeout: 30_000 });
 
+    const original = page.url();
+    await page.goto('about:blank');
+    await page.context().setOffline(true);
     const guest = await newVisitor(browser, relayUrl);
     try {
       await openForm(guest.page, link, 'Coming?');
@@ -107,7 +114,14 @@ test.describe('forms', () => {
       await guest.close();
     }
 
-    // The maker sees it come in, and still has it after a reload.
+    await page.context().setOffline(false);
+    await page.waitForFunction(() => navigator.onLine);
+    await expect(async () => {
+      await page.goto(original);
+      await expect(page.getByTestId('form-tab-responses')).toBeVisible({ timeout: 5000 });
+    }).toPass({ timeout: 20_000 });
+    await page.getByTestId('form-tab-responses').click();
+    // The maker sees the offline submission, and still has it after a reload.
     await expect(page.getByTestId('form-results-count')).toHaveText('1 response', { timeout: 60_000 });
     const row = page.getByTestId('form-response-row');
     await expect(row).toContainText('Yes');
@@ -130,6 +144,51 @@ test.describe('forms', () => {
     await page.getByTestId('form-taking-responses').uncheck();
     await page.getByTestId('form-preview').click();
     await expect(page.getByTestId('form-closed')).toBeVisible();
+  });
+
+  test('the edit form link changes questions while the respond link only accepts answers', async ({ page, browser, relayUrl }, testInfo) => {
+    await prepareFreshSession(page, relayUrl);
+    await createDriveProfile(page, 'Owner');
+    await createForm(page, 'Registration');
+    await page.getByTestId('question-title').first().fill('Which day?');
+    const respond = await sendLink(page);
+    await page.getByTestId('document-share').click();
+    await expect(page.getByRole('group', { name: 'Can view' })).toHaveCount(0);
+    await expect(page.getByRole('group', { name: 'Can comment' })).toHaveCount(0);
+    const responding = page.getByRole('group', { name: 'Can respond', exact: true });
+    await responding.getByRole('button', { name: 'Copy link' }).click();
+    expect((await page.evaluate(() => navigator.clipboard.readText())) === respond).toBe(true);
+    const editing = page.getByRole('group', { name: 'Can edit form', exact: true });
+    await expect(editing).not.toBeVisible();
+    await expect(page.getByTestId('share-tab-link')).toHaveCount(0);
+    await expect(page.getByTestId('share-people-search')).not.toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('respond-and-collaborators.png') });
+    await page.getByTestId('form-collaborators').locator('summary').click();
+    await editing.getByRole('button', { name: 'Create link' }).click();
+    await editing.getByRole('button', { name: 'Copy link' }).click({ timeout: 45_000 });
+    const edit = await page.evaluate(() => navigator.clipboard.readText());
+    expect(edit === respond).toBe(false);
+    await page.keyboard.press('Escape');
+    await page.goto('about:blank');
+    await page.context().setOffline(true);
+    const editor = await newVisitor(browser, relayUrl);
+    const respondent = await newVisitor(browser, relayUrl);
+    try {
+      await editor.page.goto(onThisOrigin(editor.page, edit));
+      await editor.page.getByTestId('share-join-guest').click();
+      const question = editor.page.getByTestId('question-title').first();
+      await expect(question).toHaveValue('Which day?', { timeout: 45_000 });
+      await question.fill('Which afternoon?');
+      await question.press('Tab');
+      await expect(editor.page.getByTestId('document-save-status')).toHaveAttribute('data-state', 'saved');
+      await expect(editor.page.getByTestId('form-tab-responses')).toHaveCount(0);
+      await openForm(respondent.page, respond, 'Which afternoon?');
+      await expect(respondent.page.getByTestId('question-title')).toHaveCount(0);
+      await expect(respondent.page.getByTestId('form-tab-responses')).toHaveCount(0);
+    } finally {
+      await page.context().setOffline(false);
+      await Promise.all([editor.close(), respondent.close()]);
+    }
   });
 
   test('a form for the maker\'s network keeps answers from people they follow and leaves out others', async ({ page, browser, relayUrl }, testInfo) => {

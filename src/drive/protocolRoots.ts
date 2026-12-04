@@ -105,7 +105,7 @@ export function buildDriveRootEvent(options: BuildDriveRootEventOptions): Event 
     ?? options.authorizedDevicePubkeys
     ?? [];
   const recipients = Array.from(
-    new Set([...authorizedAppKeyPubkeys, devicePubkey]),
+    new Set(options.wrapForSigner === false ? authorizedAppKeyPubkeys : [...authorizedAppKeyPubkeys, devicePubkey]),
   ).sort();
   const rootKeyWraps: Record<string, string> = {};
 

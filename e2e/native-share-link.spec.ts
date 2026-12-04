@@ -1,14 +1,12 @@
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import path from 'node:path';
+import * as Y from 'yjs';
 import { expect, test, type Page } from './fixtures';
-import { configureNativeRelay, irisDriveAvailable, runIdriveJson } from './native-idrive';
+import { configureNativeRelay, idriveBin, irisDriveAvailable, nativeEnvironment, runIdriveJson } from './native-idrive';
 import { chooseNew, getTestBlossomUrl } from './test-utils';
-import { createDocument, createDriveProfile, expectSaved, prepareFreshSession, typeInDocument } from './documents.helpers';
-
-/**
- * Sharing by link across the native app and the browser: whoever opens a
- * link asks to join, and the sharer's Drive, native or web, lets them in.
- */
+import { createDocument, createDriveProfile, documentBody, prepareFreshSession, typeInDocument } from './documents.helpers';
 
 function nativeProfile(root: string, name: string, relayUrl: string): string {
   const dir = path.join(root, name);
@@ -24,6 +22,14 @@ function onThisOrigin(page: Page, link: string): string {
   return `${new URL(page.url()).origin}/#${link.split('#')[1]}`;
 }
 
+function linkPayload(url: string): { v: number; key: string; share_id: string; role: string } {
+  return JSON.parse(Buffer.from(new URL(url).hash.split('/').at(-1)!, 'base64url').toString('utf8'));
+}
+
+function listsFile(dir: string, file: string): boolean {
+  return runIdriveJson(dir, ['provider', 'list']).entries.some((entry: { path: string }) => entry.path === file);
+}
+
 /** One sync pass at a time, until `done` holds: what the app does whenever it is open. */
 async function syncUntil(dir: string, relayUrl: string, done: () => boolean): Promise<void> {
   await expect.poll(() => {
@@ -36,7 +42,7 @@ test.describe('sharing by link between the app and the browser', () => {
   test.setTimeout(240_000);
   test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
 
-  test('a link from the app lets a visitor without an account read the folder in the browser', async ({ page, relayUrl }, testInfo) => {
+  test('a native owner can leave before web viewers and editors open their links', async ({ page, browser, relayUrl }, testInfo) => {
     test.skip(!irisDriveAvailable() && !process.env.IRIS_DRIVE_BIN, 'Native Drive is required for this cross-app journey');
     const root = testInfo.outputPath('profiles');
     fs.mkdirSync(root, { recursive: true });
@@ -47,35 +53,91 @@ test.describe('sharing by link between the app and the browser', () => {
     fs.writeFileSync(path.join(source, 'Private.txt'), 'Not shared.');
     runIdriveJson(alice, ['import', source]);
     const { share } = runIdriveJson(alice, ['shares', 'create', 'Picnic']);
-    const { link } = runIdriveJson(alice, ['shares', 'link', share.share_id, '--role', 'reader']);
-    expect(link).toMatch(/^https:\/\/drive\.iris\.to\/#\/share-join\//);
-    runIdriveJson(alice, ['publish', '--relay', relayUrl, '--timeout', '2']);
+    const { link: view } = runIdriveJson(alice, ['shares', 'link', share.share_id, '--role', 'reader']);
+    const { link: edit } = runIdriveJson(alice, ['shares', 'link', share.share_id, '--role', 'editor']);
+    for (const [link, role] of [[view, 'reader'], [edit, 'editor']]) {
+      const payload = linkPayload(link);
+      expect([payload.v, payload.role, payload.share_id]).toEqual([2, role, share.share_id]);
+    }
+    expect(linkPayload(view).key === linkPayload(edit).key).toBe(false);
 
     await prepareFreshSession(page, relayUrl);
-    await page.goto(onThisOrigin(page, link));
-    const guestLink = await page.evaluate(async url => {
-      const { parseShareJoinLink } = await import('/src/drive/shareJoinLink.ts');
-      return Boolean(parseShareJoinLink(url).guest);
-    }, link);
-    if (guestLink) {
-      await page.getByRole('button', { name: 'Open as guest' }).click();
-    } else {
-      await expect(page.getByTestId('share-join-signin')).toContainText('Picnic', { timeout: 30_000 });
-      await createDriveProfile(page, 'Visitor');
-    }
-
-    // Alice's app lets the visitor in the next time it syncs.
-    await syncUntil(alice, relayUrl, () =>
-      runIdriveJson(alice, ['shares', 'members', share.share_id]).members.length === 2);
-
+    await page.goto(onThisOrigin(page, view));
+    await page.getByTestId('share-join-guest').click();
     await expect(page.getByRole('link', { name: /^Plan\.txt\b/ })).toBeVisible({ timeout: 90_000 });
+    await expect(page.getByTestId('upload-files-input')).toHaveCount(0);
     await expect(page.getByText('Private.txt', { exact: true })).toHaveCount(0);
     await page.getByRole('link', { name: /^Plan\.txt\b/ }).dblclick();
     await expect(page.getByText('Meet at noon.', { exact: true })).toBeVisible({ timeout: 60_000 });
     await page.screenshot({ path: testInfo.outputPath('visitor-reads-native-share.png') });
+    await page.getByRole('link', { name: 'Back to folder' }).click();
+
+    const context = await browser.newContext();
+    try {
+      const editor = await context.newPage();
+      await prepareFreshSession(editor, relayUrl);
+      await editor.goto(onThisOrigin(editor, edit));
+      await editor.getByTestId('share-join-guest').click();
+      await expect(editor.getByRole('link', { name: /^Plan\.txt\b/ })).toBeVisible({ timeout: 60_000 });
+      await editor.getByTestId('upload-files-input').setInputFiles({
+        name: 'Menu.txt', mimeType: 'text/plain', buffer: Buffer.from('Peaches'),
+      });
+      await expect(page.getByRole('link', { name: /^Menu\.txt\b/ })).toBeVisible({ timeout: 90_000 });
+      // The native owner is started again only after both web guests have synced.
+      await syncUntil(alice, relayUrl, () => listsFile(alice, 'Picnic/Menu.txt'));
+      const exported = path.join(root, 'exported.txt');
+      runIdriveJson(alice, ['provider', 'read', 'Picnic/Menu.txt', exported]);
+      expect(fs.readFileSync(exported, 'utf8')).toBe('Peaches');
+    } finally {
+      await context.close();
+    }
   });
 
-  test('a link from the browser lets an app user join the folder', async ({ page, relayUrl }, testInfo) => {
+  test('a native owner can remove the comment link and preserve web reviews for a fresh viewer', async ({ page, browser, relayUrl }, testInfo) => {
+    test.skip(!irisDriveAvailable() && !process.env.IRIS_DRIVE_BIN, 'Native Drive is required for this cross-app journey');
+    const root = testInfo.outputPath('profiles');
+    fs.mkdirSync(root, { recursive: true });
+    const owner = nativeProfile(root, 'owner', relayUrl);
+    const source = path.join(root, 'source');
+    const changes = path.join(source, 'Review.irisdoc', 'updates', 'initial');
+    fs.mkdirSync(changes, { recursive: true });
+    const doc = new Y.Doc();
+    const paragraph = new Y.XmlElement('paragraph');
+    const text = new Y.XmlText();
+    text.insert(0, 'Draft agenda.');
+    paragraph.insert(0, [text]);
+    doc.getXmlFragment('default').insert(0, [paragraph]);
+    fs.writeFileSync(path.join(changes, 'base'), Y.encodeStateAsUpdate(doc));
+    doc.destroy();
+    runIdriveJson(owner, ['import', source]);
+    const { share } = runIdriveJson(owner, ['shares', 'create', 'Review.irisdoc']);
+    const { link: view } = runIdriveJson(owner, ['shares', 'link', share.share_id, '--role', 'reader']);
+    const { link: comment } = runIdriveJson(owner, ['shares', 'link', share.share_id, '--role', 'commenter']);
+    await prepareFreshSession(page, relayUrl);
+    await page.goto(onThisOrigin(page, comment));
+    await page.getByTestId('share-join-guest').click();
+    await expect(page.getByTestId('document-content')).toContainText('Draft agenda.', { timeout: 45_000 });
+    await page.getByTestId('document-comments-toggle').click();
+    await page.getByTestId('share-comment-text').fill('Include a break.');
+    await page.getByTestId('share-comment-post').click();
+    await expect(page.getByTestId('share-comment-message')).toContainText('Include a break.');
+    await page.goto('about:blank');
+    runIdriveJson(owner, ['shares', 'link', share.share_id, '--role', 'commenter', '--remove']);
+    const context = await browser.newContext();
+    try {
+      const guest = await context.newPage();
+      await prepareFreshSession(guest, relayUrl);
+      await guest.goto(onThisOrigin(guest, view));
+      await guest.getByTestId('share-join-guest').click();
+      await guest.getByTestId('document-comments-toggle').click();
+      await expect(guest.getByTestId('share-comment-message')).toContainText('Include a break.', { timeout: 45_000 });
+      await expect(guest.getByTestId('share-comment-text')).toHaveCount(0);
+      await guest.goto(onThisOrigin(guest, comment));
+      await expect(guest.getByTestId('share-join-error')).toContainText('no longer available');
+    } finally { await context.close(); }
+  });
+
+  test('native viewers and editors exchange a file with the web owner offline', async ({ page, relayUrl }, testInfo) => {
     test.skip(!irisDriveAvailable() && !process.env.IRIS_DRIVE_BIN, 'Native Drive is required for this cross-app journey');
     const root = testInfo.outputPath('profiles');
     fs.mkdirSync(root, { recursive: true });
@@ -89,7 +151,7 @@ test.describe('sharing by link between the app and the browser', () => {
     await expect(page).toHaveURL(/\/main\/Trip$/, { timeout: 30_000 });
     await createDocument(page, 'Packing');
     await typeInDocument(page, 'Tent and maps.');
-    await expectSaved(page);
+    await expect(documentBody(page)).toContainText('Tent and maps.');
     await page.getByRole('link', { name: 'Back to folder' }).click();
     await page.locator('button[title="Share"]').filter({ visible: true }).first().click();
     if (await page.getByTestId('share-people').count() === 0) await page.getByTestId('share-tab-people').click();
@@ -99,19 +161,54 @@ test.describe('sharing by link between the app and the browser', () => {
     await expect(create.or(copy)).toBeVisible({ timeout: 30_000 });
     if (await create.isVisible()) await create.click();
     await copy.click({ timeout: 60_000 });
-    const link = await page.evaluate(() => navigator.clipboard.readText());
+    const viewLink = await page.evaluate(() => navigator.clipboard.readText());
+    const editing = page.getByRole('group', { name: 'Can edit', exact: true });
+    await editing.getByRole('button', { name: 'Create link' }).click();
+    await editing.getByRole('button', { name: 'Copy link' }).click({ timeout: 60_000 });
+    const editLink = await page.evaluate(() => navigator.clipboard.readText());
+    expect(linkPayload(editLink).key === linkPayload(viewLink).key).toBe(false);
     await page.keyboard.press('Escape');
-
+    const ownerAddress = page.url();
+    await page.goto('about:blank');
+    await page.context().setOffline(true);
     const bob = nativeProfile(root, 'bob', relayUrl);
-    const asked = runIdriveJson(bob, ['shares', 'accept', link]);
-    expect(asked).toMatchObject({ status: 'waiting', name: 'Trip', role: 'reader' });
-    expect(runIdriveJson(bob, ['shares', 'list']).waiting_to_join).toHaveLength(1);
-
-    // The owner's open browser lets Bob in; Bob's app finds out on its next sync.
-    await syncUntil(bob, relayUrl, () =>
-      runIdriveJson(bob, ['shares', 'list']).shares.some((item: { share_id: string }) => item.share_id === asked.share_id));
-    const listed = runIdriveJson(bob, ['shares', 'list']);
-    expect(listed.waiting_to_join).toHaveLength(0);
-    expect(listed.shares.find((item: { share_id: string }) => item.share_id === asked.share_id)).toMatchObject({ local_role: 'reader' });
+    const cara = nativeProfile(root, 'cara', relayUrl);
+    runIdriveJson(bob, ['shares', 'accept', viewLink]);
+    runIdriveJson(cara, ['shares', 'accept', editLink]);
+    for (const dir of [bob, cara]) await syncUntil(dir, relayUrl, () => listsFile(dir, 'Trip/Packing.irisdoc'));
+    const input = path.join(root, 'list.txt');
+    fs.writeFileSync(input, 'Water bottles');
+    const daemons = [bob, cara].map(config => {
+      const log = fs.openSync(path.join(config, 'test-daemon.log'), 'w');
+      const process = spawn(idriveBin(), ['daemon', '--relay', relayUrl, '--no-gateway'], {
+        env: nativeEnvironment(config), stdio: ['ignore', log, log],
+      });
+      fs.closeSync(log);
+      return process;
+    });
+    try {
+      for (const [index, dir] of [bob, cara].entries()) {
+        await expect.poll(() => fs.existsSync(path.join(dir, 'daemon.lock'))
+          && Number(fs.readFileSync(path.join(dir, 'daemon.lock'), 'utf8')) === daemons[index].pid).toBe(true);
+      }
+      expect(() => runIdriveJson(bob, ['provider', 'write', 'Trip/Forbidden.txt', input])).toThrow(/read.only|cannot write|cannot edit|edit access|not authorized/i);
+      runIdriveJson(cara, ['provider', 'write', 'Trip/List.txt', input]);
+      await expect.poll(() => listsFile(bob, 'Trip/List.txt'), { timeout: 60_000 }).toBe(true);
+      const output = path.join(root, 'received.txt');
+      runIdriveJson(bob, ['provider', 'read', 'Trip/List.txt', output]);
+      expect(fs.readFileSync(output, 'utf8')).toBe('Water bottles');
+    } finally {
+      await Promise.all(daemons.map(async daemon => {
+        if (daemon.exitCode !== null || daemon.signalCode !== null) return;
+        const exited = once(daemon, 'exit');
+        daemon.kill('SIGTERM');
+        const timeout = setTimeout(() => daemon.kill('SIGKILL'), 5000);
+        await exited;
+        clearTimeout(timeout);
+      }));
+    }
+    await page.context().setOffline(false);
+    await page.goto(ownerAddress);
+    await expect(page.getByRole('link', { name: /^List\.txt\b/ })).toBeVisible({ timeout: 90_000 });
   });
 });

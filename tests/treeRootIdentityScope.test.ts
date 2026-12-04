@@ -431,7 +431,7 @@ describe('NostrIdentity tree-root scope', () => {
     expect(await names()).toEqual(['just-typed.txt', 'published.txt']);
   });
 
-  it('waits for an already in-flight local root publish before rebuilding', async () => {
+  it.each([false, true])('waits for an in-flight publish through a concurrent projection rebuild (%s)', async (rebuild) => {
     vi.useFakeTimers();
     const { appSecret, appPubkey } = activateProfile(PUBLISHING_PROFILE_ID);
     const tree = new HashTree({ store: new MemoryStore() });
@@ -462,6 +462,12 @@ describe('NostrIdentity tree-root scope', () => {
     const publish = vi.fn(async () => {
       publishStarted();
       await finishing;
+      if (rebuild) {
+        treeRootRegistry.delete(PUBLISHING_PROFILE_ID, 'main');
+        setTimeout(() => treeRootRegistry.setFromResolver(PUBLISHING_PROFILE_ID, 'main', sourceRoot.hash, 100, {
+          key: sourceRoot.key, visibility: 'private',
+        }), 25);
+      }
       return true;
     });
     treeRootRegistry.setPublishFn(publish);
@@ -482,10 +488,9 @@ describe('NostrIdentity tree-root scope', () => {
     await Promise.resolve();
 
     finishPublish();
-    await Promise.resolve();
-    await vi.advanceTimersByTimeAsync(10);
-
-    await expect(resolving).resolves.toBe(true);
+    const resolved = expect(resolving).resolves.toBe(true);
+    await vi.advanceTimersByTimeAsync(40);
+    await resolved;
     expect(publish).toHaveBeenCalledTimes(1);
     const current = treeRootRegistry.get(PUBLISHING_PROFILE_ID, 'main')!;
     expect(current.dirty).toBe(false);

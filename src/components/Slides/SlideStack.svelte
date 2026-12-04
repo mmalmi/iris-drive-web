@@ -17,7 +17,7 @@
 
 <div class="stack" bind:clientWidth={width} data-testid="slide-stack" data-scrollable>
   {#each slides as slide, index (slide.id)}
-    <button class="page" onclick={() => onPresent(slide.id)} aria-label="Present from slide {index + 1}" data-testid="stack-slide">
+    <button class="page" onclick={() => onPresent(slide.id)} aria-label="Present from slide {index + 1}" data-testid="stack-slide" data-slide-anchor={slide.id}>
       {#if width > 0}
         <SlideView {slide} {theme} {urls} width={width - 24} />
       {/if}
