@@ -44,12 +44,13 @@ test.describe('a first look at Drive', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('share-modal')).toHaveCount(0);
 
-    // A file can only be shared as a copy: the dialog names it and says so.
+    // The file opens the same permission controls as its folder.
     await page.goBack();
     const fileMenu = await openRowMenu(page, 'budget.txt');
     await fileMenu.getByRole('menuitem', { name: 'Share' }).click();
     await expect(dialog(page)).toHaveAccessibleName('Share “budget.txt”');
-    await expect(page.getByTestId('share-link-note')).toBeVisible();
+    await expect(dialog(page).getByRole('group', {name: 'Can view', exact: true})).toBeVisible();
+    await expect(dialog(page).getByRole('group', {name: 'Can edit', exact: true})).toBeVisible();
   });
 
   test('the Storage page speaks plainly and shows nothing a person cannot act on', async ({ page, relayUrl }) => {

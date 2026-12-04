@@ -77,6 +77,7 @@ test.describe('profile file sharing', () => {
     await expect(shareButton).toBeEnabled();
     await shareButton.click();
     await expect(page.getByTestId('share-modal')).toBeVisible();
+    await page.getByTestId('share-tab-link').click();
     await expect(page.getByTestId('share-link-variant-latest')).toHaveCount(0);
     await page.getByTestId('share-copy-url').click();
     await expect.poll(
