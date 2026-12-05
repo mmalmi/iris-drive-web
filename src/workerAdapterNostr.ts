@@ -15,7 +15,7 @@ import type {
   ExtendedWorkerRequest,
   SubscriptionCallback,
 } from './workerAdapterCore';
-import { verifyEvent } from 'nostr-tools';
+import { verifyEvent } from 'nostr-pubsub/verify';
 
 /** Reject worker-cache records whose signatures were intentionally omitted. */
 export function isValidSignedNostrEvent(event: SignedEvent): boolean {

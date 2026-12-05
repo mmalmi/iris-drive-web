@@ -5,7 +5,8 @@
  * that another device can recover them. Read the relays directly, with
  * bounded requests that become less frequent while waiting.
  */
-import { verifyEvent, type Event, type Filter } from 'nostr-tools';
+import type { Event, Filter } from 'nostr-tools';
+import { verifyEvent } from 'nostr-pubsub/verify';
 import { getNostrRelayUrls } from '../nostr/client';
 import { getWorkerAdapter } from '../workerAdapter';
 import { startBackoffPoll } from './backoffPoll';

@@ -1,4 +1,5 @@
-import { verifyEvent, type Event, type Filter } from 'nostr-tools';
+import type { Event, Filter } from 'nostr-tools';
+import { verifyEvent } from 'nostr-pubsub/verify';
 import { nostr } from '../nostr';
 import { getCurrentNostrIdentitySession, getSecretKey } from '../nostr/auth';
 import { partitionRosterOpsByBootstrap } from '../nostr/driveRosterRefresh';

@@ -13,7 +13,10 @@
  * Stored matches only: each connection closes when the relay has sent what it has.
  */
 import { get } from 'svelte/store';
-import { matchFilters, verifyEvent, type Event, type Filter } from 'nostr-tools';
+import { matchFilters, type Event, type Filter } from 'nostr-tools';
+import { verifyEvent, warmupVerifier } from 'nostr-pubsub/verify';
+
+void warmupVerifier();
 import { getEffectiveNostrRelays } from '../lib/runtimeNetwork';
 import { settingsStore, waitForSettingsLoaded } from '../stores/settings';
 

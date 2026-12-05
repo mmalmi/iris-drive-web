@@ -1,4 +1,5 @@
-import { verifyEvent, type Event } from 'nostr-tools';
+import type { Event } from 'nostr-tools';
+import { verifyEvent } from 'nostr-pubsub/verify';
 import {
   KIND_DRIVE_ROOT,
   KIND_LEGACY_DRIVE_ROOT,

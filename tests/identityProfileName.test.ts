@@ -24,7 +24,7 @@ vi.mock('@iris/identity', () => ({
     return latest ? { pubkey: latest.pubkey, profile: JSON.parse(latest.content) } : undefined;
   },
 }));
-vi.mock('nostr-tools', () => ({ verifyEvent: () => true }));
+vi.mock('nostr-pubsub/verify', () => ({ verifyEvent: () => true }));
 
 import { createIdentityProfileNameStore } from '../src/stores/identityProfile';
 

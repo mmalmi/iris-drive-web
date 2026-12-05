@@ -2,7 +2,8 @@ import type { BrowserSignerSession } from '@iris/identity/browserSigner';
 /**
  * Nostr Authentication and Encryption
  */
-import { generateSecretKey, getPublicKey, nip19, nip44, verifyEvent, type Event as NostrToolsEvent } from 'nostr-tools';
+import { generateSecretKey, getPublicKey, nip19, nip44, type Event as NostrToolsEvent } from 'nostr-tools';
+import { verifyEvent } from 'nostr-pubsub/verify';
 import { privateKeyFromSeedWords } from 'nostr-tools/nip06';
 import type { Hash } from '@hashtree/core';
 import {

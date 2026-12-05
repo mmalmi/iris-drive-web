@@ -32,7 +32,8 @@
  */
 import * as Y from 'yjs';
 import { applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
-import { finalizeEvent, generateSecretKey, getPublicKey, nip44, verifyEvent, type Event } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip44, type Event } from 'nostr-tools';
+import { verifyEvent } from 'nostr-pubsub/verify';
 import { base64 } from '@scure/base';
 import { LIVE_ORIGIN, STORED_ORIGIN } from './documentStore';
 import { TAB_ORIGIN } from './tabSync';

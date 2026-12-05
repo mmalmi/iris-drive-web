@@ -5,7 +5,8 @@ import {
   type NostrMetadataEventLike,
 } from '@iris/identity';
 
-import { verifyEvent, type Event as NostrToolsEvent } from 'nostr-tools';
+import type { Event as NostrToolsEvent } from 'nostr-tools';
+import { verifyEvent } from 'nostr-pubsub/verify';
 import { writable, type Readable } from 'svelte/store';
 import {
   KIND_NOSTR_IDENTITY_ROSTER_OP,
