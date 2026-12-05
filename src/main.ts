@@ -7,7 +7,9 @@ import { setAppType } from './appType';
 import { initHtreeApi } from './lib/htreeApi';
 import { waitForRelayConnection } from './lib/workerInit';
 import { sessionRestored } from './nostr/store';
+import { installChunkRecovery } from '@iris/svelte-ui/chunkRecovery';
 
+installChunkRecovery();
 setAppType('files');
 
 function shouldAutoCreateTestSession(): boolean {

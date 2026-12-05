@@ -1,7 +1,9 @@
 import { rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
+import { stageDeployAssets } from '@iris/release-tools/assetRetention';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -94,9 +96,23 @@ async function main() {
     appDir,
     `.wrangler-assets-${process.pid}-${Date.now()}.json`,
   );
+  const stageDir = path.join(
+    appDir,
+    `.wrangler-assets-stage-${process.pid}-${Date.now()}`,
+  );
+  const historyDir = path.join(os.homedir(), '.cache', 'iris-deploy-assets', options.name);
 
   try {
-    await writeFile(configPath, `${JSON.stringify(configFor(options), null, 2)}\n`);
+    stageDeployAssets({
+      distDir: path.resolve(appDir, options.assets),
+      stageDir,
+      historyDir,
+      maxGenerations: 4,
+    });
+    await writeFile(
+      configPath,
+      `${JSON.stringify(configFor({ ...options, assets: stageDir }), null, 2)}\n`,
+    );
     const command = [
       'deploy',
       '--config',
@@ -116,6 +132,7 @@ async function main() {
     }
   } finally {
     await rm(configPath, { force: true });
+    await rm(stageDir, { recursive: true, force: true });
   }
 }
 

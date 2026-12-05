@@ -4,6 +4,7 @@
  */
 
 import { registerSW } from 'virtual:pwa-register';
+import { reloadOnControllerChange } from '@iris/svelte-ui/chunkRecovery';
 import { getHtreePrefix } from './mediaUrl';
 import { shouldPreferSameOriginHtreeRoutes } from './nativeHtree';
 
@@ -155,17 +156,8 @@ export async function initServiceWorker(options: InitOptions = {}): Promise<void
     }
   }
 
-  // Reload once on controller change to ensure fresh assets after SW update.
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    const reloadKey = 'sw-reload-on-update';
-    if (!sessionStorage.getItem(reloadKey)) {
-      sessionStorage.setItem(reloadKey, '1');
-      console.log('[SW] Controller changed, reloading for fresh assets...');
-      if (!isTestMode) {
-        window.location.reload();
-      }
-    }
-  }, { once: true });
+  // Reload on controller change (with cooldown) to ensure fresh assets after SW updates.
+  reloadOnControllerChange({ canReload: () => !isTestMode });
 
   // Check if cross-origin isolation is required (for SharedArrayBuffer/FFmpeg)
   if (options.requireCrossOriginIsolation) {
