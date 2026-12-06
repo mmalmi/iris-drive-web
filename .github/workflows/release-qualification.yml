@@ -1,7 +1,5 @@
 name: Drive release qualification
 on:
-  push:
-    branches: [codex/drive-runtime-review]
   workflow_dispatch:
     inputs:
       scope:
@@ -37,7 +35,7 @@ jobs:
             --setenv=CI=true --setenv=NODE_OPTIONS=--max-old-space-size=2304 \
             python3 scripts/release-check/qualify.py
       - name: Qualify complete release in the pinned browser environment
-        if: inputs.scope == 'release' || inputs.scope == 'documents' || inputs.scope == 'recovery' || inputs.scope == 'linking' || inputs.scope == 'native' || github.event_name == 'push'
+        if: inputs.scope == 'release' || inputs.scope == 'documents' || inputs.scope == 'recovery' || inputs.scope == 'linking' || inputs.scope == 'native'
         run: |
           image=mcr.microsoft.com/playwright@sha256:ee15712262f017b8157421b212b12099146645f44b1bc5c0514cbbe6a229b1d0
           docker pull "$image"
