@@ -65,12 +65,16 @@ export function representativeNpub(pubkeyOrNpub: string): string | null {
 export function representativePubkey(pubkeyOrNpub: string): string | null {
   const value = pubkeyOrNpub.trim().replace(/^nostr:/i, '');
   if (!value) return null;
-  if (value.startsWith('npub1')) {
+  if (value.startsWith('npub1') || value.startsWith('nprofile1')) {
     try {
       const decoded = nip19.decode(value);
-      return decoded.type === 'npub' && typeof decoded.data === 'string'
-        ? decoded.data.toLowerCase()
-        : null;
+      if (decoded.type === 'npub' && typeof decoded.data === 'string') {
+        return decoded.data.toLowerCase();
+      }
+      if (decoded.type === 'nprofile' && typeof decoded.data?.pubkey === 'string') {
+        return decoded.data.pubkey.toLowerCase();
+      }
+      return null;
     } catch {
       return null;
     }

@@ -1433,7 +1433,7 @@ function saveNostrIdentitySession(session: NostrIdentitySession): void {
   }
 }
 
-function appendCurrentNostrIdentitySessionRosterOps(
+export function appendCurrentNostrIdentitySessionRosterOps(
   profileId: NostrIdentityId,
   rosterOps: SignedNostrIdentityRosterOp[],
   removedAppKeyPubkey?: string,
@@ -1720,7 +1720,7 @@ function restoreDriveIdentitySession(stored: StoredNostrIdentitySession): NostrI
   };
 }
 
-function requireActiveDriveIdentitySession(): NostrIdentitySession {
+export function requireActiveDriveIdentitySession(): NostrIdentitySession {
   const session = currentNostrIdentitySession;
   if (!session || session.status !== 'active') {
     throw new Error('No active Drive user');
@@ -1728,7 +1728,7 @@ function requireActiveDriveIdentitySession(): NostrIdentitySession {
   return session;
 }
 
-function requireCurrentDriveAdmin(session: NostrIdentitySession): void {
+export function requireCurrentDriveAdmin(session: NostrIdentitySession): void {
   const projection = projectNostrIdentityRoster(session.profileId, session.rosterOps);
   if (!projection.active_facets[session.appKeyPubkey]?.capabilities?.can_admin_profile) {
     throw new Error('Current Drive key is not an admin');
@@ -1873,7 +1873,7 @@ const IDENTITY_PUBLISH_RETRY_MS = 5000;
  * in its outbox and retries delivery itself, so only a failed hand-over is
  * tried again here and, if it keeps failing, reported.
  */
-function publishIdentityInBackground(publish: () => Promise<void>, attempt = 1): void {
+export function publishIdentityInBackground(publish: () => Promise<void>, attempt = 1): void {
   void publish().catch((error) => {
     if (attempt < IDENTITY_PUBLISH_ATTEMPTS) {
       setTimeout(() => publishIdentityInBackground(publish, attempt + 1), IDENTITY_PUBLISH_RETRY_MS);
@@ -1884,7 +1884,7 @@ function publishIdentityInBackground(publish: () => Promise<void>, attempt = 1):
   });
 }
 
-async function publishDriveIdentityRosterOps(rosterOps: SignedNostrIdentityRosterOp[]): Promise<void> {
+export async function publishDriveIdentityRosterOps(rosterOps: SignedNostrIdentityRosterOp[]): Promise<void> {
   await publishDriveRosterHistory(rosterOps, publishSignedIdentityEventJson);
 }
 
@@ -1898,7 +1898,7 @@ function recoveryPhraseSecretKey(recovery: DriveRecoveryRequest): Uint8Array | n
   }
 }
 
-async function createRecoverySigner(recovery: DriveRecoveryRequest): Promise<NostrIdentityEventSigner> {
+export async function createRecoverySigner(recovery: DriveRecoveryRequest): Promise<NostrIdentityEventSigner> {
   if (recovery.method === 'nsec') {
     if (!recovery.nsec?.trim()) throw new Error('Enter your secret key');
     return createNostrIdentitySignerFromNsec(recovery.nsec);
@@ -2189,7 +2189,7 @@ function latestRosterTimestamp(rosterOps: SignedNostrIdentityRosterOp[]): number
   return rosterOps.reduce((latest, op) => Math.max(latest, op.content.created_at), 0);
 }
 
-async function publishSignedIdentityEventJson(eventJson: string): Promise<void> {
+export async function publishSignedIdentityEventJson(eventJson: string): Promise<void> {
   const event = JSON.parse(eventJson) as NostrToolsEvent;
   await publishRawNostrEvent(event);
 }
@@ -2206,11 +2206,11 @@ function normalizeProfileId(profileId: NostrIdentityId): NostrIdentityId {
   return trimmed;
 }
 
-function currentUnixSeconds(): number {
+export function currentUnixSeconds(): number {
   return Math.floor(Date.now() / 1000);
 }
 
-function nextDriveRosterOpCreatedAt(
+export function nextDriveRosterOpCreatedAt(
   profileId: NostrIdentityId,
   rosterOps: SignedNostrIdentityRosterOp[],
 ): number {
@@ -2220,7 +2220,7 @@ function nextDriveRosterOpCreatedAt(
   ), currentUnixSeconds());
 }
 
-function randomClientNonce(): string {
+export function randomClientNonce(): string {
   return globalThis.crypto?.randomUUID?.() ?? `nonce-${Math.random().toString(36).slice(2)}`;
 }
 

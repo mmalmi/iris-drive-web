@@ -6,10 +6,13 @@ describe('shareContacts', () => {
   it('normalizes representative npubs from pubkeys and npubs', () => {
     const pubkey = getPublicKey(generateSecretKey());
     const npub = nip19.npubEncode(pubkey);
+    const nprofile = nip19.nprofileEncode({ pubkey, relays: ['wss://relay.example'] });
 
     expect(representativeNpub(pubkey)).toBe(npub);
     expect(representativeNpub(npub)).toBe(npub);
     expect(representativeNpub(`nostr:${npub}`)).toBe(npub);
+    expect(representativeNpub(nprofile)).toBe(npub);
+    expect(representativeNpub(`nostr:${nprofile}`)).toBe(npub);
     expect(representativeNpub('not-a-key')).toBeNull();
     expect(representativeNpub('npub1bad')).toBeNull();
   });

@@ -3,13 +3,14 @@ import { nip19 } from 'nostr-tools';
 import { nhashDecode, nhashEncode, type CID } from '@hashtree/core';
 import { SearchIndex } from '@hashtree/index';
 import { localStore } from '../store';
-import { nostr, nostrStore } from '../nostr';
+import { getCurrentNostrIdentitySession, nostr, nostrStore } from '../nostr';
 import { getFollows } from '../utils/socialGraph';
 import { refreshSocialGraph } from '../lib/socialGraphRefresh';
 import { indexUsers, searchUsers, type UserIndexEntry } from '../stores/searchIndex';
 import { getProfileSync } from '../stores/profile';
 import { acceptedShares } from './shareLibrary';
 import { memberNpub, npubPubkey } from './people';
+import { activeSocialProfileFacets, projectNostrIdentityRoster } from './protocol';
 import { searchShareContacts, type RankedShareContact } from './shareContactSearch';
 
 /**
@@ -141,7 +142,12 @@ async function indexFollowedPeople(): Promise<void> {
   const own = nostrStore.getState().pubkey;
   if (!own) return;
   const now = Date.now();
-  const follows = await getFollows(own);
+  const session = getCurrentNostrIdentitySession();
+  const linkedSocial = session?.status === 'active'
+    ? activeSocialProfileFacets(projectNostrIdentityRoster(session.profileId, session.rosterOps)).map((facet) => facet.pubkey)
+    : [];
+  const followLists = await Promise.all([own, ...linkedSocial].map((pk) => getFollows(pk)));
+  const follows = [...new Set(followLists.flat())];
   const fresh = follows.filter((pubkey) => !askedAt.has(pubkey));
   const ask = follows.filter((pubkey) => !named.has(pubkey) && now - (askedAt.get(pubkey) ?? 0) > ASK_AGAIN_MS);
   if (fresh.length > 0) {
