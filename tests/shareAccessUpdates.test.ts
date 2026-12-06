@@ -3,8 +3,8 @@ import { get } from 'svelte/store';
 import { finalizeEvent, getPublicKey, nip44 } from 'nostr-tools';
 import { encodeShareInvite, parseShareInvite, type ShareInviteBundle } from '../src/drive/protocol';
 import { acceptedShareRecordFromBundle, acceptedShares } from '../src/drive/shareLibrary';
-import { signShareAccessSnapshot, updateShareGuestRoles } from '../src/drive/shareAdmin';
-import { projectSharedFolderKeys } from '../src/drive/protocolShareSnapshot';
+import { setGuestLinkGrant, signShareAccessSnapshot } from '../src/drive/shareAdmin';
+import { guestGrants } from '../src/drive/guestLinkProtocol';
 import { applyShareAccessEvent } from '../src/drive/shareUpdates';
 
 const ownerSecret = new Uint8Array(32).fill(1);
@@ -83,17 +83,20 @@ describe('share access updates', () => {
     expect(notifications).toBe(1);
   });
 
-  it('expires a guest from a signed snapshot without banning their device and refuses an earlier grant', () => {
+  it('rotates away a removed v2 guest link grant and refuses an earlier snapshot', () => {
     const { folder } = acceptedRecord();
-    const expired = updateShareGuestRoles(folder, ownerSecret, new Map([[readerId, undefined]]), 40);
-    expect(applyShareAccessEvent(shareId, signShareAccessSnapshot(ownerSecret, expired))).toBe(true);
-    expect(applyShareAccessEvent(shareId, accessEvent(30, 'Reader'))).toBe(true);
+    const linkPubkey = getPublicKey(new Uint8Array(32).fill(9));
+    const withLink = setGuestLinkGrant(folder, ownerSecret, linkPubkey, 'editor', 30);
+    expect(applyShareAccessEvent(shareId, signShareAccessSnapshot(ownerSecret, withLink))).toBe(true);
+    expect(guestGrants(get(acceptedShares)[0].folder).get(linkPubkey)).toBe('editor');
+
+    const removed = setGuestLinkGrant(withLink, ownerSecret, linkPubkey, null, 40);
+    expect(applyShareAccessEvent(shareId, signShareAccessSnapshot(ownerSecret, removed))).toBe(true);
+    expect(applyShareAccessEvent(shareId, signShareAccessSnapshot(ownerSecret, withLink))).toBe(true);
     const current = get(acceptedShares)[0].folder;
-    expect(current.access?.devices?.[reader].profile_id).toBe(readerId);
-    expect(current.access?.tombstones?.[reader]).toBeUndefined();
-    expect(projectSharedFolderKeys(current).active_facets[reader]).toBeUndefined();
+    expect(guestGrants(current).has(linkPubkey)).toBe(false);
     const epoch = Object.values(current.access!.key_epochs!).at(-1)!;
-    expect(Object.keys(epoch.wrapped_secrets)).toEqual([owner]);
+    expect(epoch.wrapped_secrets[linkPubkey]).toBeUndefined();
   });
 
   it('ignores a newer update signed by someone without admin access', () => {

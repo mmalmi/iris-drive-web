@@ -3,9 +3,8 @@
   import { createDriveProfile, nostrStore } from '../nostr';
   import { sessionRestored } from '../nostr/store';
   import { activeNostrIdentityRootScope } from '../drive/profileRoute';
-  import { acceptedShares } from '../drive/shareLibrary';
   import { parseShareJoinLink, type ShareJoinLink } from '../drive/shareJoinLink';
-  import { joinedShare, requestToJoin, waitUntilJoined } from '../drive/shareJoin';
+  import { waitUntilJoined } from '../drive/shareJoin';
   import { PENDING_JOIN_KEY } from '../drive/sharePeople';
   import { documentKind, documentTitle } from '../lib/documentNames';
 
@@ -15,13 +14,18 @@
 
   let { payload }: Props = $props();
 
-  let link = $derived.by((): ShareJoinLink | null => {
+  let parsed = $derived.by((): { link: ShareJoinLink | null; error: string } => {
     try {
-      return parseShareJoinLink(payload);
-    } catch {
-      return null;
+      return { link: parseShareJoinLink(payload), error: '' };
+    } catch (cause) {
+      return {
+        link: null,
+        error: cause instanceof Error ? cause.message : 'This link is not valid',
+      };
     }
   });
+  let link = $derived(parsed.link);
+  let parseError = $derived(parsed.error);
   let profileId = $derived(activeNostrIdentityRootScope($nostrStore));
   let name = $derived(link ? (link.doc ? documentTitle(link.doc) : link.name) : '');
   let action = $derived(link?.comment ? 'comment' : link?.role === 'editor' ? 'edit'
@@ -63,23 +67,12 @@
   $effect(() => {
     const target = link;
     if (!target || !profileId) return;
-    if (target.v === 1 && joinedShare(target, $acceptedShares)) {
-      // Opening a second guest link also registers that source of access with the issuer.
-      if (target.guest) void requestToJoin(target).catch(() => {});
-      openFolder(target);
-      return;
-    }
     error = '';
     waitingLong = false;
     const slow = setTimeout(() => { waitingLong = true; }, 12_000);
     const stop = waitUntilJoined(target, () => openFolder(target), () => {
       error = 'This link is no longer available.';
     });
-    if (target.v === 1) {
-      void requestToJoin(target).catch((cause) => {
-        error = cause instanceof Error ? cause.message : 'Could not ask to join';
-      });
-    }
     return () => {
       clearTimeout(slow);
       stop();
@@ -93,9 +86,9 @@
 
 {#if !link}
   <div class="flex-1 flex-center p-6" data-testid="share-join-invalid">
-    <div class="flex items-center gap-3">
-      <span class="i-lucide-circle-alert text-3xl text-warning"></span>
-      <h1 class="text-xl font-semibold text-text-1">This link is not valid</h1>
+    <div class="flex items-center gap-3 max-w-md">
+      <span class="i-lucide-circle-alert text-3xl text-warning shrink-0"></span>
+      <h1 class="text-xl font-semibold text-text-1">{parseError || 'This link is not valid'}</h1>
     </div>
   </div>
 {:else if !profileId && link.guest && !signIn && !$nostrStore.isLoggedIn}
@@ -135,7 +128,7 @@
         <p class="text-sm text-danger" data-testid="share-join-error">{error}</p>
       {:else if waitingLong}
         <p class="text-sm text-text-3" data-testid="share-join-slow">
-          {link.v === 1 ? 'This older invitation needs the owner’s Drive online to add you.' : 'Waiting for a relay to deliver the shared item. You can reopen this link later.'}
+          Waiting for a relay to deliver the shared item. You can reopen this link later.
         </p>
       {/if}
       {@render openNative()}

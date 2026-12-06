@@ -23,11 +23,9 @@ import { writable } from 'svelte/store';
 import { buildDeviceNotes, readDeviceNote } from './deviceNotes';
 import { documentTitle, isDocumentFolderName } from '../lib/documentNames';
 import { projectSharedFolderKeys } from './protocolShareSnapshot';
-import { shareMembers, sharedFolderAppKeyWriteAuthorizationWithProjection, sharedFolderAppKeyCanAdmin } from './protocolShareAccess';
+import { sharedFolderAppKeyCanAdmin } from './protocolShareAccess';
 import { ownDrivePathInShare, ownedShareAtPath } from './sharePeople';
 import type { AcceptedShareRecord } from './shareLibrary';
-
-import { grantForVisitor, grantToken, type EditGrant } from './documentEditLink';
 
 export type LinkAccess = 'link' | 'public';
 
@@ -49,11 +47,6 @@ export interface LinkShare {
   /** Hex key the link carries; empty for a public one, and where it is only known that the link is on. */
   key: string;
   access: LinkAccess | 'off';
-  /** Only account devices receive these keys. Other members learn the mode alone. */
-  edit?: EditGrant & { name: string; folderDenied?: string[]; policyTime: number };
-  editableByLink?: boolean;
-  /** Owner overrides persist when this document gets a new edit link. */
-  blockedEditors?: string[];
   /** When this was decided, in milliseconds: the latest decision about a tree wins. */
   at: number;
 }
@@ -87,12 +80,21 @@ function isLinkShare(value: unknown): value is LinkShare {
     && typeof item.key === 'string' && /^[0-9a-f]*$/.test(item.key)
     && (item.access === 'link' || item.access === 'public' || item.access === 'off')
     && (item.access !== 'link' || item.key !== '' || item.share !== undefined)
-    && (item.blockedEditors === undefined || (Array.isArray(item.blockedEditors) && item.blockedEditors.every(key => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key))))
-    && (item.edit === undefined || (item.access === 'link' && item.edit !== null && typeof item.edit.name === 'string'
-      && /^[a-f0-9]{64}$/.test(item.edit.secret) && /^[a-f0-9]{64}$/.test(item.edit.managerSecret)
-      && /^[a-f0-9]{128}$/.test(item.edit.signature) && Number.isSafeInteger(item.edit.policyTime)
-      && (item.edit.folderDenied === undefined || Array.isArray(item.edit.folderDenied))))
     && typeof item.at === 'number' && Number.isFinite(item.at);
+}
+
+function normalizeLinkShare(item: LinkShare): LinkShare {
+  return {
+    profile: item.profile,
+    path: item.path,
+    ...(item.share !== undefined ? { share: item.share } : {}),
+    ...(item.file ? { file: true } : {}),
+    npub: item.npub,
+    tree: item.tree,
+    key: item.key,
+    access: item.access,
+    at: item.at,
+  };
 }
 
 /** The records with `incoming` taken in: for each tree, the latest decision. */
@@ -222,10 +224,7 @@ export function linkShareUrl(record: LinkShare, origin = 'https://drive.iris.to'
   const own = name && (record.file || isDocumentFolderName(name)) ? [name] : [];
   const path = [record.tree, ...own, ...inside].map(encodeURIComponent).join('/');
   const key = record.access === 'link' ? `?k=${record.key}` : '';
-  const edit = record.edit && record.access === 'link' && inside.length === 0 ? '&e=' + grantToken(record.edit) : '';
-  // The stock native reader opens an app URL in Drive Web. A bare npub URL
-  // is a file import there, which has no document editor or fragment credentials.
-  return `${origin}/${edit ? '?app=docs' : ''}#/${record.npub}/${path}${key}${edit}`;
+  return `${origin}/#/${record.npub}/${path}${key}`;
 }
 
 /**
@@ -248,7 +247,7 @@ export function linkTreeName(subject: LinkSubject, npub: string, records: LinkSh
 function loadLinkShares(): LinkShare[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]') as unknown;
-    return Array.isArray(parsed) ? parsed.filter(isLinkShare) : [];
+    return Array.isArray(parsed) ? parsed.filter(isLinkShare).map(normalizeLinkShare) : [];
   } catch {
     return [];
   }
@@ -288,7 +287,7 @@ export function readLinkShareNote(
 ): LinkShare | null {
   if (!account.devices.has(event.pubkey)) return null;
   const record = readDeviceNote(event, LINK_SHARE_LABEL, deviceSecretKey)?.payload;
-  return isLinkShare(record) && record.profile === account.profile ? record : null;
+  return isLinkShare(record) && record.profile === account.profile ? normalizeLinkShare(record) : null;
 }
 
 /**
@@ -304,7 +303,7 @@ export function buildShareLinkNotes(
 ): Event[] {
   const told: LinkShare = {
     npub: record.npub, tree: record.tree, profile: record.profile, access: record.access, at: record.at,
-    ...(record.file && { file: true }), ...(record.edit && { editableByLink: true }),
+    ...(record.file && { file: true }),
     share: source.share, path: source.inner.join('/'), key: '',
   };
   return buildDeviceNotes(signerSecretKey, SHARE_LINK_LABEL, [source.share, record.npub, record.tree], told, devicePubkeys, createdAt);
@@ -326,24 +325,5 @@ export function readShareLinkNote(
   if (!share || !sharedFolderAppKeyCanAdmin(share.folder, projectSharedFolderKeys(share.folder), event.pubkey)) return null;
   const signerProfile = share.folder.access?.devices?.[event.pubkey]?.profile_id;
   if (!signerProfile || record.profile !== signerProfile || record.profile === profile) return null;
-  return { ...record, key: '', edit: undefined, blockedEditors: undefined };
-}
-
-/** Verify the original document grant even on the account that made it. */
-export function editRoomOf(record: LinkShare) {
-  if (record.access !== 'link' || !record.edit) return null;
-  return grantForVisitor({ npub: record.npub, tree: record.tree, name: record.edit.name }, grantToken(record.edit));
-}
-
-/** A link never raises the role of a key that already has an explicit folder permission. */
-export function folderRestrictedEditors(record: LinkShare, shares: AcceptedShareRecord[]): string[] {
-  const scope = linkSource(record, shares).scope;
-  const folder = shares.find(item => item.local_profile_id === record.profile && item.share_id === scope)?.folder;
-  if (!folder) return [];
-  const projection = projectSharedFolderKeys(folder);
-  const known = new Set([...Object.keys(projection.active_facets), ...Object.keys(projection.tombstones),
-    ...Object.keys(folder.access?.devices ?? {})]);
-  for (const grant of folder.access?.grants ?? []) if (grant.target.type === 'pubkey') known.add(grant.target.pubkey);
-  const members = shareMembers(folder, projection);
-  return [...known].filter(key => sharedFolderAppKeyWriteAuthorizationWithProjection(folder, projection, key, members) !== 'authorized').sort();
+  return { ...normalizeLinkShare(record), key: '' };
 }

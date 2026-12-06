@@ -49,7 +49,7 @@ def run(label, command):
     receipt['sourceUnchanged'] = all(sha(pathlib.Path(name)) == value for name, value in source.items())
     if dist_manifest:
         receipt['distUnchanged'] = all(sha(pathlib.Path('dist') / f['path']) == f['sha256'] for f in dist_manifest)
-    if label in ('document-edit-link', 'browser', 'recovery', 'fips', 'native', 'peer'):
+    if label in ('browser', 'recovery', 'fips', 'native', 'peer'):
         artifacts = pathlib.Path('test-results')
         if artifacts.exists():
             shutil.copytree(artifacts, OUT / (label + '-artifacts'), dirs_exist_ok=True)
@@ -83,7 +83,7 @@ run('portable', ['node', 'scripts/smoke-files-iris-portable.mjs'])
 run('graph', ['node', 'scripts/check-graph-bootstrap-browser.mjs', '--evidence', str(OUT / 'graph.json')])
 if os.environ.get('DRIVE_CHECK_SCOPE') == 'native':
     native = run('native', ['pnpm', 'run', 'test:e2e:native-release'])
-    assert re.search(r'\b11 passed\b', native) and not re.search(r'\b[1-9]\d* (?:failed|skipped)\b', native)
+    assert re.search(r'\b12 passed\b', native) and not re.search(r'\b[1-9]\d* (?:failed|skipped)\b', native)
     receipt['nativeProjectGatesPassed'] = True
     (OUT / 'release.json').write_text(json.dumps(receipt, indent=2) + '\n')
     raise SystemExit(0)
@@ -101,9 +101,6 @@ manifest = json.loads(pathlib.Path('package.json').read_text())
 browser = shlex.split(manifest['scripts']['test:e2e:release:local'].split('playwright test ', 1)[1].split(' && ')[0])
 # The exact recovery cases already ran above, including the pending-upload race.
 browser.remove('e2e/recovery-phrase.spec.ts')
-# Run the three-profile permission check first, with its own acceptance log.
-browser.remove('e2e/document-edit-link.spec.ts')
-run('document-edit-link', ['pnpm', 'exec', 'playwright', 'test', 'e2e/document-edit-link.spec.ts', '--project=chromium', '--retries=0'])
 run('browser', ['pnpm', 'exec', 'playwright', 'test', *browser])
 run('peer', ['pnpm', 'exec', 'playwright', 'test', '-c', 'e2e/peer-announcements.config.ts'])
 run('fips', ['pnpm', 'run', 'test:e2e:fips'])

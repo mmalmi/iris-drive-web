@@ -4,7 +4,6 @@
    * without being added. Where this device cannot change it, it only says
    * whether the item opens by link, and nothing when it does not.
    */
-  import { editLinkEditors } from '../drive/editLinkEditors';
   import CopyText from '@iris/svelte-ui/CopyText.svelte';
   import MakePublicDialog from './Modals/MakePublicDialog.svelte';
   import { documentKindInfo, documentTitle } from '../lib/documentNames';
@@ -12,7 +11,7 @@
   import { activeNostrIdentityRootScope } from '../drive/profileRoute';
   import { acceptedShares } from '../drive/shareLibrary';
   import {
-    canSetLinkAccess, editRoomOf, folderRestrictedEditors,
+    canSetLinkAccess,
     linkShareCovering,
     linkShareOf,
     linkShares,
@@ -37,11 +36,8 @@
   let profileId = $derived(activeNostrIdentityRootScope($nostrStore));
   let subject = $derived(linkSubjectAt(target, profileId, $acceptedShares));
   let own = $derived(subject ? linkShareOf(subject.path, profileId, $linkShares, subject.share) : null);
-  type Mode = LinkAccess | 'edit' | 'off';
-  let access = $derived<Mode>(own?.access === 'link' && (own.edit || own.editableByLink) ? 'edit' : own?.access ?? 'off');
-  let room = $derived(own?.edit ? editRoomOf(own) : null);
-  let editors = $derived(room ? [...new Set([...($editLinkEditors[room.topic] ?? []), ...(own?.blockedEditors ?? [])])].sort() : []);
-  let restricted = $derived(own?.edit ? folderRestrictedEditors(own, $acceptedShares) : []);
+  type Mode = LinkAccess | 'off';
+  let access = $derived<Mode>(own?.access ?? 'off');
   // Another account's link to a shared folder is theirs to change.
   let canChange = $derived(
     canSetLinkAccess(target, profileId, $nostrStore.pubkey, $acceptedShares) && (!own || own.profile === profileId),
@@ -61,11 +57,13 @@
   const HINT: Record<Mode, string> = {
     off: 'This item is unpublished.',
     link: 'Anyone with the link can view this while your Drive is closed.',
-    edit: 'Anyone with the edit link can edit this document while your Drive is closed.',
     public: 'Anyone can find it and view it',
   };
-  const STATE: Record<Exclude<Mode, 'off'>, string> = { link: 'Anyone with the link can view', edit: 'Anyone with the link can edit', public: 'Anyone can find it and view it' };
-  const ICON: Record<Mode, string> = { off: 'i-lucide-lock', edit: 'i-lucide-link', link: 'i-lucide-link', public: 'i-lucide-globe' };
+  const STATE: Record<Exclude<Mode, 'off'>, string> = {
+    link: 'Anyone with the link can view',
+    public: 'Anyone can find it and view it',
+  };
+  const ICON: Record<Mode, string> = { off: 'i-lucide-lock', link: 'i-lucide-link', public: 'i-lucide-globe' };
 
   function change(event: Event) {
     const select = event.currentTarget as HTMLSelectElement;
@@ -90,22 +88,6 @@
       await setLinkAccess(selected, value, selectedName);
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Could not change who can open it';
-    } finally {
-      busy = false;
-    }
-  }
-  async function changeEditor(key: string, event: Event) {
-    if (!own || busy || !canChange) return;
-    const select = event.currentTarget as HTMLSelectElement;
-    const allowed = select.value === 'edit';
-    select.value = allowed ? 'view' : 'edit';
-    busy = true;
-    error = '';
-    try {
-      const { setLinkEditorAllowed } = await import('../drive/linkShareSync');
-      await setLinkEditorAllowed(own, key, allowed);
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : 'Could not change this editor’s access';
     } finally {
       busy = false;
     }
@@ -139,9 +121,6 @@
       >
         <option value="off">Unpublished</option>
         <option value="link">Anyone with the link can view</option>
-        {#if access === 'edit'}
-          <option value="edit">Existing document edit link</option>
-        {/if}
         <option value="public">Public</option>
       </select>
       {#key JSON.stringify([profileId, target.scope, target.path])}
@@ -165,22 +144,6 @@
       <button class="btn-ghost text-sm text-danger" disabled={busy} onclick={() => void apply('off')}>
         {access === 'public' ? 'Unpublish' : 'Remove published link'}
       </button>
-    {/if}
-    {#if access === 'edit' && editors.length}
-      <details>
-        <summary class="cursor-pointer text-xs text-text-2">Link editors ({editors.length})</summary>
-        {#each editors as key (key)}
-          <label class="flex items-center justify-between gap-2 pt-2 text-sm">
-            <span title={key}>Editor {key.slice(0, 8)}</span>
-            <select class="pick" aria-label={'Permission for editor ' + key.slice(0, 8)}
-              value={restricted.includes(key) || own?.blockedEditors?.includes(key) ? 'view' : 'edit'}
-              disabled={busy || restricted.includes(key)} onchange={event => void changeEditor(key, event)}>
-              <option value="edit">Can edit</option>
-              <option value="view">Can view</option>
-            </select>
-          </label>
-        {/each}
-      </details>
     {/if}
     {#if error}
       <p class="text-xs text-danger" data-testid="general-access-error">{error}</p>

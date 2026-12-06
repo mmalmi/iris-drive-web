@@ -20,8 +20,6 @@ import { sharePeopleTarget } from '../../drive/sharePeople';
 import { activeNostrIdentityRootScope } from '../../drive/profileRoute';
 import { itemAccess, type ItemAccess } from '../../drive/itemAccess';
 import { linkShares } from '../../drive/linkShares';
-import { watchDocumentEditLink } from './watchDocumentEditLink';
-import type { EditLinkChannel, LinkContribution } from './editLinkChannel';
 import { nostrStore, saveOwnTreeRoot } from '../../nostr';
 import { accountsStore } from '../../accounts';
 import type { NostrState } from '../../nostr/store';
@@ -132,16 +130,14 @@ export class DriveDocument {
   readonly #links = fromStore(linkShares);
   readonly #options: DriveDocumentOptions;
 
-  /** Whether the person looking may change the document. Follows access changes. */
-  #linkCanEdit = $state(false);
   readonly canManage = $derived.by(() => {
     const route = this.#route.current;
     const nostr = this.#nostr.current;
     const scope = documentWriteScope(route.npub, nostr.npub, nostr, this.#shares.current);
-    return !this.gone && !!scope && !!route.treeName && !route.isPermalink && !route.params.has('e');
+    return !this.gone && !!scope && !!route.treeName && !route.isPermalink;
   });
 
-  readonly canEdit = $derived(!this.gone && (this.canManage || this.#linkCanEdit));
+  readonly canEdit = $derived(!this.gone && this.canManage);
 
   /** Who can open the document, or null when that is not known, as for a snapshot. */
   readonly access = $derived.by((): ItemAccess | null => {
@@ -168,10 +164,6 @@ export class DriveDocument {
     return `#/${route.npub}/${encodeURIComponent(route.treeName)}${parent ? `/${parent}` : ''}${key ? `?k=${key}` : ''}`;
   });
 
-  #editChannel?: EditLinkChannel;
-  #stopEditLink?: () => void;
-  #pendingLinkEdits: Uint8Array[] = [];
-  #linkSave?: Promise<void>;
   #session: DocumentSession | undefined;
   #disconnectTabs: (() => void) | undefined;
   #unsubscribeRoot: (() => void) | undefined;
@@ -241,7 +233,7 @@ export class DriveDocument {
 
   /** True while edits are waiting to be stored. */
   get dirty(): boolean {
-    return !!this.#session?.dirty || this.#pendingLinkEdits.length > 0 || !!this.#linkSave;
+    return !!this.#session?.dirty;
   }
 
   /**
@@ -282,12 +274,7 @@ export class DriveDocument {
     this.#session = session;
     this.ydoc.on('update', (_update: Uint8Array, origin: unknown) => {
       if (origin === STORED_ORIGIN || origin === LIVE_ORIGIN) return;
-      if (this.#linkCanEdit && !this.#opened) {
-        this.#pendingLinkEdits.push(_update);
-        this.saveStatus = 'unsaved';
-        clearTimeout(this.#saveTimer);
-        this.#saveTimer = setTimeout(() => void this.saveNow(), SAVE_IDLE_MS);
-      } else this.#scheduleSave();
+      this.#scheduleSave();
     });
 
     if (this.#opened) {
@@ -333,53 +320,10 @@ export class DriveDocument {
     this.missing = false;
     this.unavailable = false;
     this.loading = false;
-    this.#watchEditLink();
     if (route.npub && route.treeName && !route.isPermalink) {
       void this.#connectLive({ scope: route.npub, treeName: route.treeName, path: [...route.path] });
     }
     return true;
-  }
-
-  #watchEditLink(): void {
-    if (this.kind.kind !== 'document') return;
-    this.#stopEditLink = watchDocumentEditLink(this.#route.current, !!this.#opened, {
-      setChannel: channel => { this.#editChannel = channel; },
-      ownerCanWrite: () => !this.#destroyed && this.#canWriteOpened(),
-      present: () => !this.gone,
-      onPermission: write => { this.#linkCanEdit = write; },
-      onSave: state => {
-        if (!this.#destroyed) this.saveStatus = state === 'saved' && this.#pendingLinkEdits.length ? 'unsaved' : state;
-      },
-      contribute: (change, allowed) => this.#applyLinkContribution(change, allowed),
-    });
-  }
-
-  async #applyLinkContribution(change: LinkContribution, allowed: () => boolean): Promise<void> {
-    if (!allowed()) return;
-    let data: Uint8Array<ArrayBufferLike> = change.data;
-    const image = change.name.startsWith('i-');
-    if (image && change.name.endsWith('.svg')) {
-      const { default: DOMPurify } = await import('dompurify');
-      data = new TextEncoder().encode(DOMPurify.sanitize(new TextDecoder().decode(data), { USE_PROFILES: { svg: true, svgFilters: true } }));
-    }
-    if (!image) Y.decodeUpdate(data);
-    if (!allowed()) return;
-    if (this.#opened) {
-      const name = change.timestamp.toString(36).padStart(9, '0') + '-' + change.name.slice(2);
-      const path = image ? [ATTACHMENTS_DIRECTORY, change.name] : [UPDATES_DIRECTORY, 'link-' + change.editor, name];
-      const root = this.#currentRoot();
-      if (root && await getTree().resolvePath(root, [...this.#documentPath, ...path])) return;
-      await this.commit({ writes: [{ path, data: new Uint8Array(data) }, {
-        path: ['link-edit-proofs', change.proof.id + '.json'], data: new TextEncoder().encode(JSON.stringify(change.proof)),
-      }], removeDirectories: [] }, false, allowed);
-    }
-    if (!allowed()) return;
-    if (image) {
-      if (!this.attachmentUrls.has(change.name)) {
-        const { cid } = await getTree().putFile(new Uint8Array(data));
-        this.attachmentUrls.set(change.name, getCidFileUrl(cid, change.name));
-      }
-    } else Y.applyUpdate(this.ydoc, data, STORED_ORIGIN);
   }
 
   /** Presence and live edits with the others who have the document open, once it has loaded. */
@@ -432,7 +376,6 @@ export class DriveDocument {
     clearTimeout(this.#loadingNotice);
     window.removeEventListener('online', this.#connectionChanged);
     window.removeEventListener('offline', this.#connectionChanged);
-    void this.saveNow().finally(() => { this.#stopEditLink?.(); this.#editChannel?.destroy(); });
     this.#live?.destroy();
     this.presence.destroy();
     clearInterval(this.#liveSeenTimer);
@@ -635,11 +578,6 @@ export class DriveDocument {
       data = new TextEncoder().encode(cleanSvg);
       blobForUrl = new Blob([data], { type: 'image/svg+xml' });
     }
-    if (this.#linkCanEdit && this.#editChannel && !this.#opened) {
-      const name = await this.#editChannel.saveImage(filename.split('.').at(-1)!, data);
-      this.attachmentUrls.set(name, URL.createObjectURL(blobForUrl));
-      return name;
-    }
     await this.commit({ writes: [{ path: [ATTACHMENTS_DIRECTORY, filename], data }], removeDirectories: [] });
     this.attachmentUrls.set(filename, URL.createObjectURL(blobForUrl));
     return filename;
@@ -650,23 +588,6 @@ export class DriveDocument {
     if (this.#saveTimer) clearTimeout(this.#saveTimer);
     this.#saveTimer = undefined;
     this.#firstUnsavedAt = 0;
-    if (this.#linkSave && !this.#pendingLinkEdits.length) return this.#linkSave;
-    if (this.#editChannel && !this.#opened && this.#pendingLinkEdits.length) {
-      if (this.#linkSave) {
-        await this.#linkSave;
-        if (this.#pendingLinkEdits.length && this.#editChannel.canWrite) await this.saveNow();
-        return;
-      }
-      const channel = this.#editChannel;
-      const batch = this.#pendingLinkEdits.splice(0);
-      this.#linkSave = channel.saveUpdate(Y.mergeUpdates(batch)).then(() => {}).catch(() => {
-        this.#pendingLinkEdits.unshift(...batch);
-        this.saveStatus = 'error';
-      }).finally(() => { this.#linkSave = undefined; });
-      await this.#linkSave;
-      if (!this.#destroyed && this.#pendingLinkEdits.length && channel.canWrite) this.#saveTimer = setTimeout(() => void this.saveNow(), 1000);
-      return;
-    }
     const session = this.#session;
     if (!session || !this.#isCurrentSaver()) return;
     if (!session.dirty) {

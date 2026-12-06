@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { finalizeEvent, generateSecretKey, getPublicKey, type Event } from 'nostr-tools';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { addShareRecipients, createSharedFolder, setGuestLinkGrant, signShareAccessSnapshot } from '../src/drive/shareAdmin';
+import { addShareRecipients, createSharedFolder, recipientEvidenceForAppKey, revokeShareMember, setGuestLinkGrant, signShareAccessSnapshot } from '../src/drive/shareAdmin';
 import { guestGrants, makeGuestProof, readGuestHead, sealGuestHead } from '../src/drive/guestLinkProtocol';
+import { activeLinkContributors, contributorToResolved, mergeLinkContributor, openGuestContributor, sealGuestContributor } from '../src/drive/guestContributors';
 import { openGuestRooms } from '../src/drive/guestRooms';
 import { buildDriveRootEvent, parseDriveRootEventForDevice } from '../src/drive/protocolRoots';
-import { latestGuestAccess, folderFromAccessEventForJoin, type ShareJoinLink } from '../src/drive/shareJoinLink';
+import { latestGuestAccess, folderFromAccessEventForJoin, parseShareJoinLink, type ShareJoinLink } from '../src/drive/shareJoinLink';
 import { projectSharedFolderKeys } from '../src/drive/protocolShareSnapshot';
 import { sharedFolderAuthorizedWriterPubkeys } from '../src/drive/protocolShareAccess';
+import { signNostrIdentityRosterOp, shareRecipientsForResolvedRecipient } from '../src/drive/protocol';
 
 const profile = 'cf43bb5e-ecc3-415c-816f-8302dbb98d87';
 const owner = generateSecretKey(), device = generateSecretKey(), writer = getPublicKey(device);
@@ -99,5 +101,100 @@ describe('private and independently removable folder links', () => {
     expect(current.topic).not.toBe(room.topic);
     expect(readGuestHead(room, revoked, sealGuestHead(room, transport, proof, 25))).toBeNull();
     expect(readGuestHead(current, revoked, sealGuestHead(current, transport, proof, 31))).toBeNull();
+  });
+
+  it('seals contributor identity strictly to folder admins only when a root edit is present and supports promotion on link removal', () => {
+    const { folder, proof, room } = sample();
+    const aliceProfile = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const bobProfile = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const bobSecret = generateSecretKey();
+    const makeRoster = (profileId: string, secret: Uint8Array) => [signNostrIdentityRosterOp({
+      signerSecretKey: secret,
+      profileId,
+      createdAt: 5,
+      op: {
+        op: 'add_facet',
+        facet: {
+          pubkey: getPublicKey(secret),
+          purposes: ['app_key'],
+          capabilities: {
+            can_write_roots: true,
+            can_admin_profile: true,
+            can_receive_secret_wraps: true,
+            can_decrypt_secret_epochs: true,
+          },
+          added_at: 5,
+        },
+      },
+    })];
+    const aliceEv = recipientEvidenceForAppKey({
+      appKeySecretKey: device,
+      profileId: aliceProfile,
+      rosterOps: makeRoster(aliceProfile, device),
+      displayName: 'Alice',
+      acceptedAt: 20,
+    });
+    const bobEv = recipientEvidenceForAppKey({
+      appKeySecretKey: bobSecret,
+      profileId: bobProfile,
+      rosterOps: makeRoster(bobProfile, bobSecret),
+      displayName: 'Bob',
+      acceptedAt: 20,
+    });
+
+    const sealed = sealGuestContributor(folder, device, aliceEv)!;
+    expect(sealed).toBeTruthy();
+
+    // 1) Rootless enrollment head strips contributor identity completely.
+    const enrollHead = sealGuestHead(room, transport, {
+      grant: proof.grant,
+      announcement: proof.announcement,
+      contributor: sealed,
+    }, 20);
+    const openedEnroll = readGuestHead(room, folder, enrollHead);
+    expect(openedEnroll?.root).toBeUndefined();
+    expect(openedEnroll?.contributor).toBeUndefined();
+
+    // 2) Edit head carries contributor identity readable ONLY by admin, not by another link visitor.
+    const editHead = sealGuestHead(room, transport, { ...proof, contributor: sealed }, 21);
+    const read = readGuestHead(room, folder, editHead)!;
+    expect(read.contributor).toBeTruthy();
+    const adminContributor = openGuestContributor(folder, owner, read.announcement.pubkey, read.grant.pubkey, read.contributor!, 21);
+    expect(adminContributor?.profile_id).toBe(aliceProfile);
+    expect(adminContributor?.display_name).toBe('Alice');
+    expect(adminContributor?.app_pubkeys).toEqual([writer]);
+    // Other link visitor (Bob) cannot decrypt Alice's contributor identity.
+    expect(openGuestContributor(folder, bobSecret, read.announcement.pubkey, read.grant.pubkey, read.contributor!, 21)).toBeNull();
+    // Spoofed evidence (Alice wraps Bob's evidence) is rejected by admin.
+    const spoofed = sealGuestContributor(folder, device, bobEv)!;
+    expect(openGuestContributor(folder, owner, read.announcement.pubkey, read.grant.pubkey, spoofed, 22)).toBeNull();
+
+    // 3) Promoting Alice atomically while removing the edit link keeps Alice as direct Editor and revokes the link.
+    const contributors = mergeLinkContributor(undefined, adminContributor!)!;
+    expect(activeLinkContributors(folder, contributors).map(c => c.profile_id)).toEqual([aliceProfile]);
+    const promotedRecipients = shareRecipientsForResolvedRecipient(contributorToResolved(adminContributor!), 'editor');
+    const afterRemoval = setGuestLinkGrant(folder, owner, getPublicKey(edit), null, 30, promotedRecipients);
+    expect(guestGrants(afterRemoval).has(getPublicKey(edit))).toBe(false);
+    expect(sharedFolderAuthorizedWriterPubkeys(afterRemoval)).toContain(writer);
+    const latestEpoch = Object.values(afterRemoval.access!.key_epochs!).sort((a, b) => b.epoch - a.epoch)[0]!;
+    expect(latestEpoch.wrapped_secrets[writer]).toBeTruthy();
+    expect(latestEpoch.wrapped_secrets[getPublicKey(edit)]).toBeUndefined();
+    // Revoking Alice ensures she cannot reappear in activeLinkContributors.
+    const revoked = revokeShareMember(afterRemoval, owner, aliceProfile, 40);
+    expect(activeLinkContributors(revoked, contributors)).toEqual([]);
+  });
+
+  it('rejects legacy v1 join links with an explicit message to ask for a new link', () => {
+    const legacy = btoa(JSON.stringify({
+      v: 1,
+      share_id: '11111111-1111-4111-8111-111111111111',
+      owner_profile_id: '22222222-2222-4222-8222-222222222222',
+      admin: 'a'.repeat(64),
+      name: 'Trip',
+      role: 'editor',
+      key: '01'.repeat(32),
+    })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    expect(() => parseShareJoinLink(`https://drive.iris.to/#/share-join/${legacy}`))
+      .toThrow('This older invite link is no longer supported. Ask for a new link.');
   });
 });

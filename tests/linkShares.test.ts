@@ -4,7 +4,6 @@ import {
   buildLinkShareNotes,
   buildShareLinkNotes,
   canSetLinkAccess,
-  folderRestrictedEditors,
   linkShareCovering,
   linkShareOf,
   linkShareUrl,
@@ -17,7 +16,6 @@ import {
   readShareLinkNote,
   type LinkShare,
 } from '../src/drive/linkShares';
-import { createEditGrant, grantForVisitor, grantToken } from '../src/drive/documentEditLink';
 import { describeItemAccess, itemAccess } from '../src/drive/itemAccess';
 import { addShareRecipients, createSharedFolder } from '../src/drive/shareAdmin';
 import type { AcceptedShareRecord } from '../src/drive/shareLibrary';
@@ -150,15 +148,15 @@ describe('items shared with people that also open by link', () => {
   });
 
   it('says the link is the wider access, and the tooltip names both', () => {
-    const records = [shared('Trip', { join_links: [{ v: 1, share_id: SHARE, owner_profile_id: ME, admin: 'a', name: 'Trip', role: 'editor', key: 'k' }] })];
+    const records = [shared('Trip')];
     const owner = { treeName: 'main', profileId: ME, records, linkShares: [link()] };
     const inMyDrive = itemAccess({ ...owner, scope: ME, path: ['Trip'] });
-    expect(inMyDrive).toEqual({ kind: 'link', shared: { people: 0, invite: true } });
+    expect(inMyDrive).toEqual({ kind: 'link', shared: { people: 0 } });
     // The owner works inside the shared folder: the same answer there.
-    expect(itemAccess({ ...owner, scope: SHARE, path: ['plan.txt'] })).toEqual({ kind: 'link', shared: { people: 0, invite: true, inherited: true } });
+    expect(itemAccess({ ...owner, scope: SHARE, path: ['plan.txt'] })).toEqual({ kind: 'link', shared: { people: 0, inherited: true } });
     expect(describeItemAccess(inMyDrive!)).toEqual({
       label: 'Anyone with the link',
-      detail: 'Anyone with the link can view this. Shared with people, nobody has joined yet. People with the invite link can join',
+      detail: 'Anyone with the link can view this. Shared with people, nobody has joined yet',
       icon: 'i-lucide-link',
     });
     expect(describeItemAccess({ kind: 'public', shared: { people: 2 } }).detail).toBe('Anyone can find and open this. Shared with 2 people');
@@ -215,27 +213,4 @@ describe('items shared with people that also open by link', () => {
   });
 });
 
-it('sends an edit grant only to account devices, with folder roles taking priority', () => {
-  const owner = generateSecretKey(), device = generateSecretKey(), reader = generateSecretKey();
-  const pubkey = getPublicKey(owner), readerKey = getPublicKey(reader);
-  const target = { npub: nip19.npubEncode(pubkey), tree: 'Draft', name: 'Draft.irisdoc' };
-  const grant = createEditGrant(owner, target);
-  let folder = createSharedFolder({ signerSecretKey: owner, ownerProfileId: ME, ownerDevices: [{ pubkey }], sourcePath: 'Trip', displayName: 'Trip', createdAt: 100 });
-  folder = addShareRecipients(folder, owner, [{ profile_id: GUEST, app_pubkey: readerKey, role: 'reader', display_name: 'Guest' }], 110);
-  const record = link({ path: 'Trip/Draft.irisdoc', npub: target.npub, tree: target.tree, edit: { ...grant, name: target.name, policyTime: 112 }, editableByLink: true });
-  const readerRecord = shared('Trip', { share_id: folder.share_id, local_profile_id: GUEST, folder });
-  const ownerRecord = { ...readerRecord, local_profile_id: ME };
-  expect(folderRestrictedEditors(record, [ownerRecord])).toEqual([readerKey]);
-  const [toReader] = buildShareLinkNotes(owner, record, { share: folder.share_id, inner: [target.name] }, [readerKey], 113);
-  const publicMode = readShareLinkNote(toReader!, reader, GUEST, [readerRecord]);
-  expect(publicMode?.editableByLink).toBe(true);
-  for (const secret of [grant.secret, grant.managerSecret, record.key]) expect(JSON.stringify(publicMode)).not.toContain(secret);
-  const [toDevice] = buildLinkShareNotes(owner, record, [getPublicKey(device)], 114);
-  expect(readLinkShareNote(toDevice!, device, { profile: ME, devices: new Set([pubkey, getPublicKey(device)]) })).toEqual(record);
-  const url = new URL(linkShareUrl(record));
-  expect(url.search).toBe('?app=docs');
-  expect(url.hash).toContain('&e=' + grantToken(grant));
-  expect(grantForVisitor(target, new URLSearchParams(url.hash.split('?')[1]).get('e')!)).toBeTruthy();
-  expect(url.href).not.toContain(grant.managerSecret);
-  expect(linkShareUrl({ ...record, edit: undefined, editableByLink: false })).not.toContain('&e=');
-});
+

@@ -17,7 +17,7 @@ import { responsesCsv } from '../src/lib/forms/responses';
 import { readForm } from '../src/lib/forms/model';
 import { readBorder } from '../src/lib/sheets/borders';
 import { isLocalAppMediaUrl, isPermittedPictureFetchUrl } from '../src/lib/pictures';
-import { joinRequestNeedsApproval, parseShareJoinLink } from '../src/drive/shareJoinLink';
+import { parseShareJoinLink } from '../src/drive/shareJoinLink';
 import { partitionRosterOpsByBootstrap } from '../src/nostr/driveRosterRefresh';
 import { signNostrIdentityRosterOp, type SharedFolder } from '../src/drive/protocol';
 
@@ -53,54 +53,31 @@ describe('security hardening regressions', () => {
   });
 
   describe('Auth, sharing, and roster isolation', () => {
-    it('rejects share join links where share_id collides with owner_profile_id', () => {
+    it('rejects share join links where share_id collides with owner_profile_id and rejects legacy v1 links', () => {
       const ownerId = '123e4567-e89b-42d3-a456-426614174201';
       const admin = 'a'.repeat(64);
       const token = btoa(JSON.stringify({
-        v: 1,
+        v: 2,
+        guest: true,
         share_id: ownerId,
         owner_profile_id: ownerId,
         admin,
+        key: '1'.repeat(64),
         role: 'editor',
         name: 'Spoofed',
       })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
       expect(() => parseShareJoinLink(token)).toThrow(/not valid/i);
-    });
 
-    it('blocks a join from claiming the owner or outranking its link', () => {
-      const ownerId = '123e4567-e89b-42d3-a456-426614174201';
-      const editorId = '123e4567-e89b-42d3-a456-426614174202';
-      const shareId = '123e4567-e89b-42d3-a456-426614174299';
-      const existingDevice = '1'.repeat(64);
-      const attackerDevice = '2'.repeat(64);
-      const legitimateNewDevice = '3'.repeat(64);
-
-      const folder: SharedFolder = {
-        share_id: shareId,
-        display_name: 'Team',
+      const legacyToken = btoa(JSON.stringify({
+        v: 1,
+        share_id: '123e4567-e89b-42d3-a456-426614174299',
         owner_profile_id: ownerId,
-        roster_ops: [],
-        member_roster_ops: [],
-        access: {
-          version: 1,
-          resource_id: shareId,
-          owner_profile_id: ownerId,
-          updated_at: 100,
-          grants: [
-            { target: { type: 'id', id: ownerId }, role: 'admin', status: 'active' },
-            { target: { type: 'id', id: editorId }, role: 'editor', status: 'active' },
-          ],
-          devices: {
-            [existingDevice]: { pubkey: existingDevice, profile_id: editorId, label: 'Laptop' },
-          },
-          tombstones: {},
-          key_epochs: {},
-        },
-      };
-
-      expect(joinRequestNeedsApproval(folder, ownerId, attackerDevice, { linkRole: 'reader' })).toBe(false);
-      expect(joinRequestNeedsApproval(folder, editorId, legitimateNewDevice, { linkRole: 'reader' })).toBe(false);
-      expect(joinRequestNeedsApproval(folder, editorId, legitimateNewDevice, { linkRole: 'editor' })).toBe(true);
+        admin,
+        key: '1'.repeat(64),
+        role: 'editor',
+        name: 'Legacy',
+      })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      expect(() => parseShareJoinLink(legacyToken)).toThrow(/no longer supported/i);
     });
 
     it('partitions roster ops by causal bootstrap so a backdated fake bootstrap cannot hijack a profile', () => {

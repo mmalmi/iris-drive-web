@@ -211,4 +211,124 @@ test.describe('sharing by link between the app and the browser', () => {
     await page.goto(ownerAddress);
     await expect(page.getByRole('link', { name: /^List\.txt\b/ })).toBeVisible({ timeout: 90_000 });
   });
+
+  test('verified link contributors interoperate across web and native when removing an edit link', async ({ page, browser, relayUrl }, testInfo) => {
+    test.skip(!irisDriveAvailable() && !process.env.IRIS_DRIVE_BIN, 'Native Drive is required for this cross-app journey');
+    const root = testInfo.outputPath('profiles');
+    fs.mkdirSync(root, { recursive: true });
+
+    // Direction 1 (Web -> Native): Web Bob edits via native Alice's edit link; native Alice promotes Bob when removing the link.
+    const alice = nativeProfile(root, 'alice', relayUrl);
+    const source = path.join(root, 'source');
+    fs.mkdirSync(path.join(source, 'Field'), { recursive: true });
+    fs.writeFileSync(path.join(source, 'Field', 'Seed.txt'), 'Seed');
+    runIdriveJson(alice, ['import', source]);
+    const { share } = runIdriveJson(alice, ['shares', 'create', 'Field']);
+    const { link: nativeEdit } = runIdriveJson(alice, ['shares', 'link', share.share_id, '--role', 'editor']);
+
+    const bobContext = await browser.newContext();
+    try {
+      const bobPage = await bobContext.newPage();
+      await prepareFreshSession(bobPage, relayUrl);
+      const bobProfile = await createDriveProfile(bobPage, 'Bob');
+      await bobPage.goto(onThisOrigin(bobPage, nativeEdit));
+      await expect(bobPage.getByRole('link', { name: /^Seed\.txt\b/ })).toBeVisible({ timeout: 90_000 });
+      await bobPage.getByTestId('upload-files-input').setInputFiles({
+        name: 'FromWeb.txt', mimeType: 'text/plain', buffer: Buffer.from('Hello from web'),
+      });
+      await expect(bobPage.getByRole('link', { name: /^FromWeb\.txt\b/ })).toBeVisible({ timeout: 30_000 });
+
+      await syncUntil(alice, relayUrl, () => listsFile(alice, 'Field/FromWeb.txt'));
+      const listed = runIdriveJson(alice, ['shares', 'list']).shares.find((s: { share_id: string }) => s.share_id === share.share_id);
+      expect(listed.link_contributors).toEqual(expect.arrayContaining([
+        expect.objectContaining({ profile_id: bobProfile.profileId, display_name: 'Bob' }),
+      ]));
+
+      runIdriveJson(alice, ['shares', 'link', share.share_id, '--role', 'editor', '--remove', '--keep-editors']);
+      const afterRemove = runIdriveJson(alice, ['shares', 'list']).shares.find((s: { share_id: string }) => s.share_id === share.share_id);
+      expect(afterRemove.link_contributors ?? []).toHaveLength(0);
+      expect(afterRemove.members).toEqual(expect.arrayContaining([
+        expect.objectContaining({ profile_id: bobProfile.profileId, role: 'editor', status: 'active' }),
+      ]));
+
+      await bobPage.reload();
+      await expect(bobPage.getByTestId('upload-files-input')).toBeAttached({ timeout: 60_000 });
+      await bobPage.getByTestId('upload-files-input').setInputFiles({
+        name: 'AfterKeep.txt', mimeType: 'text/plain', buffer: Buffer.from('Still an editor'),
+      });
+      await syncUntil(alice, relayUrl, () => listsFile(alice, 'Field/AfterKeep.txt'));
+      const exported = path.join(root, 'after-keep.txt');
+      runIdriveJson(alice, ['provider', 'read', 'Field/AfterKeep.txt', exported]);
+      expect(fs.readFileSync(exported, 'utf8')).toBe('Still an editor');
+    } finally {
+      await bobContext.close();
+    }
+
+    // Direction 2 (Native -> Web): Native Cara edits via web Owner's edit link; web Owner promotes Cara when removing the link.
+    await prepareFreshSession(page, relayUrl);
+    await createDriveProfile(page, 'Owner');
+    await chooseNew(page, 'Folder');
+    await page.getByPlaceholder('Folder name...').fill('Cabin');
+    await page.getByPlaceholder('Folder name...').press('Enter');
+    await page.getByTestId('file-list').getByRole('link', { name: /^Cabin\b/ }).first().dblclick();
+    await expect(page).toHaveURL(/\/main\/Cabin$/, { timeout: 30_000 });
+    await page.getByTestId('upload-files-input').setInputFiles({
+      name: 'Base.txt', mimeType: 'text/plain', buffer: Buffer.from('Base'),
+    });
+    await expect(page.getByRole('link', { name: /^Base\.txt\b/ })).toBeVisible({ timeout: 30_000 });
+
+    const openShare = page.locator('button[title="Share"]').filter({ visible: true }).first();
+    await openShare.click();
+    if (await page.getByTestId('share-people').count() === 0) await page.getByTestId('share-tab-people').click();
+    const editing = page.getByRole('group', { name: 'Can edit', exact: true });
+    await editing.getByRole('button', { name: 'Create link' }).click();
+    await editing.getByRole('button', { name: 'Copy link' }).click({ timeout: 60_000 });
+    const webEdit = await page.evaluate(() => navigator.clipboard.readText());
+    await page.keyboard.press('Escape');
+
+    const cara = nativeProfile(root, 'Cara', relayUrl);
+    runIdriveJson(cara, ['shares', 'accept', webEdit]);
+    await syncUntil(cara, relayUrl, () => listsFile(cara, 'Cabin/Base.txt'));
+    const caraLog = fs.openSync(path.join(cara, 'test-daemon.log'), 'w');
+    const caraDaemon = spawn(idriveBin(), ['daemon', '--relay', relayUrl, '--no-gateway'], {
+      env: nativeEnvironment(cara), stdio: ['ignore', caraLog, caraLog],
+    });
+    fs.closeSync(caraLog);
+    try {
+      await expect.poll(() => fs.existsSync(path.join(cara, 'daemon.lock'))
+        && Number(fs.readFileSync(path.join(cara, 'daemon.lock'), 'utf8')) === caraDaemon.pid).toBe(true);
+      const caraFile = path.join(root, 'cara-edit.txt');
+      fs.writeFileSync(caraFile, 'From native Cara');
+      runIdriveJson(cara, ['provider', 'write', 'Cabin/FromCara.txt', caraFile]);
+      await expect(page.getByRole('link', { name: /^FromCara\.txt\b/ })).toBeVisible({ timeout: 90_000 });
+
+      await openShare.click();
+      await expect(page.getByTestId('share-link-contributor')).toContainText('Cara', { timeout: 30_000 });
+      await editing.getByRole('button', { name: 'Remove link' }).click();
+      await expect(page.getByTestId('share-remove-edit-link-confirm')).toBeVisible();
+      await page.getByTestId('share-remove-edit-link-keep').click();
+      await expect(editing.getByRole('button', { name: 'Create link' })).toBeVisible({ timeout: 60_000 });
+      await expect(page.getByTestId('share-people-member').filter({ hasText: 'Cara' })).toBeVisible({ timeout: 30_000 });
+      await page.keyboard.press('Escape');
+
+      // Cara's daemon picks up her promotion, writes directly as a permanent editor, and web Owner receives it.
+      await expect.poll(() => {
+        const shares = runIdriveJson(cara, ['shares', 'list']).shares as Array<{ display_name: string; members: Array<{ role: string; status: string }> }>;
+        const cabin = shares.find((s) => s.display_name === 'Cabin');
+        return !!cabin?.members.some((m) => m.role === 'editor' && m.status === 'active');
+      }, { timeout: 60_000, intervals: [500, 1000] }).toBe(true);
+      const caraAfter = path.join(root, 'cara-after.txt');
+      fs.writeFileSync(caraAfter, 'Direct native edit');
+      runIdriveJson(cara, ['provider', 'write', 'Cabin/CaraDirect.txt', caraAfter]);
+      await expect(page.getByRole('link', { name: /^CaraDirect\.txt\b/ })).toBeVisible({ timeout: 90_000 });
+    } finally {
+      if (caraDaemon.exitCode === null && caraDaemon.signalCode === null) {
+        const exited = once(caraDaemon, 'exit');
+        caraDaemon.kill('SIGTERM');
+        const timeout = setTimeout(() => caraDaemon.kill('SIGKILL'), 5000);
+        await exited;
+        clearTimeout(timeout);
+      }
+    }
+  });
 });

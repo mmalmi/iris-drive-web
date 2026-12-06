@@ -112,10 +112,13 @@ test.describe('sharing from the browser', () => {
       await guest.goto(`${new URL(guest.url()).origin}/#/shared-with-me`);
       await expect(guest.getByText('Plan').first()).toBeVisible({ timeout: 30_000 });
 
-      // Removing the edit link also ends the guest's link-only permission.
+      // Removing the edit link also ends the guest's link-only permission when not kept as editor.
       await page.getByTestId('document-share').click();
+      await expect(page.getByTestId('share-link-contributor')).toContainText('Guest', { timeout: 30_000 });
       const editors = page.getByRole('group', { name: 'Can edit', exact: true });
       await editors.getByRole('button', { name: 'Remove link' }).click();
+      await expect(page.getByTestId('share-remove-edit-link-confirm')).toBeVisible();
+      await page.getByTestId('share-remove-edit-link-only').click();
       await expect(editors.getByRole('button', { name: 'Create link' })).toBeVisible();
       await expect(page.getByTestId('share-people-member')).toHaveCount(1, { timeout: 30_000 });
       await page.keyboard.press('Escape');
@@ -368,40 +371,92 @@ test.describe('sharing from the browser', () => {
     }
   });
 
-  test('an invitation saved by an earlier release still admits a guest when its issuer returns', async ({ page, browser, relayUrl }) => {
+  test('opening a legacy v1 invite link fails cleanly with a clear error', async ({ page, relayUrl }) => {
     await prepareFreshSession(page, relayUrl);
-    const owner = await createDriveProfile(page, 'Owner');
-    await createDocument(page, 'Minutes');
-    await typeInDocument(page, 'Agenda.');
+    const payload = Buffer.from(JSON.stringify({
+      v: 1,
+      guest: true,
+      role: 'editor',
+      key: '11'.repeat(32),
+      share_id: '11111111-1111-4111-8111-111111111111',
+      owner_profile_id: '22222222-2222-4222-8222-222222222222',
+      admin: '33'.repeat(32),
+      name: 'Minutes',
+    })).toString('base64url');
+    await page.goto(`${new URL(page.url()).origin}/#/share-join/${payload}`);
+    await expect(page.getByTestId('share-join-invalid')).toContainText(
+      'This older invite link is no longer supported. Ask for a new link.',
+      { timeout: 30_000 },
+    );
+    await expect(page.getByTestId('share-join-guest')).toHaveCount(0);
+    await expect(page.getByTestId('share-join-waiting')).toHaveCount(0);
+  });
+
+  test('removing an edit link can keep verified contributors as permanent editors while revoking non-editing visitors', async ({ page, browser, relayUrl }, testInfo) => {
+    await prepareFreshSession(page, relayUrl);
+    await createDriveProfile(page, 'Owner');
+    await createDocument(page, 'Roadmap');
+    await typeInDocument(page, 'Initial plan.');
     await expectSaved(page);
-    const link = await page.evaluate(async () => {
-      const { shareFromDrive, joinLinkUrl } = await import('/src/drive/shareOwner.ts');
-      const { acceptedShares } = await import('/src/drive/shareLibrary.ts');
-      const { nostrStore } = await import('/src/nostr.ts');
-      const record = await shareFromDrive(['Minutes.irisdoc'], 'Minutes');
-      const key = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
-      const old = { v: 1 as const, guest: true as const, role: 'editor' as const, key, share_id: record.share_id,
-        name: 'Minutes', owner_profile_id: record.folder.owner_profile_id, admin: nostrStore.getState().pubkey! };
-      const previous = { ...record, join_links: [old] };
-      acceptedShares.update(records => records.map(item => item.share_id === record.share_id ? previous : item));
-      return joinLinkUrl(previous, 'editor', { version: 1, origin: window.location.origin })!;
-    });
-    await page.goto('about:blank');
-    await page.context().setOffline(true);
-    const guestContext = await browser.newContext();
+    await page.getByTestId('document-share').click();
+    const editLink = await inviteLink(page, 'editor');
+    await page.keyboard.press('Escape');
+
+    const aliceContext = await browser.newContext();
+    const bobContext = await browser.newContext();
     try {
-      const guest = await guestContext.newPage();
-      await prepareFreshSession(guest, relayUrl);
-      await guest.goto(link);
-      await guest.getByTestId('share-join-guest').click();
-      await expect(guest.getByTestId('share-join-waiting')).toBeVisible();
-      await page.context().setOffline(false);
-      await page.goto(new URL('/#/' + owner.profileId + '/main', link).href);
-      await expect(documentBody(guest)).toContainText('Agenda.', { timeout: 60_000 });
-      await expect(documentBody(guest)).toHaveAttribute('contenteditable', 'true');
+      const alice = await aliceContext.newPage();
+      await prepareFreshSession(alice, relayUrl);
+      await createDriveProfile(alice, 'Alice');
+      await alice.goto(onThisOrigin(alice, editLink));
+      await expect(documentBody(alice)).toContainText('Initial plan.', { timeout: 90_000 });
+      await typeInDocument(alice, ' Alice edit.');
+      await expectSaved(alice);
+      await expect(documentBody(page)).toContainText('Alice edit.', { timeout: 90_000 });
+
+      const bob = await bobContext.newPage();
+      await prepareFreshSession(bob, relayUrl);
+      await createDriveProfile(bob, 'Bob');
+      await bob.goto(onThisOrigin(bob, editLink));
+      await expect(documentBody(bob)).toContainText('Alice edit.', { timeout: 90_000 });
+      await expect(bob.getByTestId('document-toolbar')).toBeVisible({ timeout: 30_000 });
+
+      // Only Alice edited, so only Alice appears under "Edited via link".
+      await page.getByTestId('document-share').click();
+      const contributors = page.getByTestId('share-link-contributor');
+      await expect(contributors).toHaveCount(1, { timeout: 30_000 });
+      await expect(contributors.first()).toContainText('Alice');
+      await expect(page.getByTestId('share-link-contributors')).not.toContainText('Bob');
+      await expect(page.getByTestId('share-people-member')).toHaveCount(1);
+
+      const editGroup = page.getByRole('group', { name: 'Can edit', exact: true });
+      await editGroup.getByRole('button', { name: 'Remove link' }).click();
+      await expect(page.getByTestId('share-remove-edit-link-confirm')).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath('remove-edit-link-keep-contributors.png') });
+      await page.getByTestId('share-remove-edit-link-keep').click();
+
+      await expect(editGroup.getByRole('button', { name: 'Create link' })).toBeVisible({ timeout: 60_000 });
+      await expect(page.getByTestId('share-link-contributors')).toHaveCount(0);
+      await expect(page.getByTestId('share-people-member')).toHaveCount(2, { timeout: 30_000 });
+      const aliceMember = page.getByTestId('share-people-member').filter({ hasText: 'Alice' });
+      await expect(aliceMember.getByTestId('share-people-member-role')).toHaveValue('editor');
+      await page.keyboard.press('Escape');
+
+      // Alice keeps permanent edit access after the edit link is gone.
+      await alice.reload();
+      await expect(documentBody(alice)).toContainText('Alice edit.', { timeout: 60_000 });
+      await expect(alice.getByTestId('document-toolbar')).toBeVisible({ timeout: 30_000 });
+      await typeInDocument(alice, ' After link removed.');
+      await expectSaved(alice);
+      await expect(documentBody(page)).toContainText('After link removed.', { timeout: 90_000 });
+
+      // Bob never edited, so his link-only access is revoked when the link is removed.
+      await bob.goto(onThisOrigin(bob, editLink));
+      await expect(bob.getByTestId('share-join-error')).toContainText('no longer available', { timeout: 60_000 });
+      await expect(bob.getByTestId('document-toolbar')).toHaveCount(0);
     } finally {
-      await page.context().setOffline(false);
-      await guestContext.close();
+      await aliceContext.close();
+      await bobContext.close();
     }
   });
 
@@ -472,6 +527,9 @@ test.describe('sharing from the browser', () => {
       await openShare.click();
       const edit = page.getByRole('group', { name: 'Can edit', exact: true });
       await edit.getByRole('button', { name: 'Remove link' }).click();
+      if (await page.getByTestId('share-remove-edit-link-only').isVisible()) {
+        await page.getByTestId('share-remove-edit-link-only').click();
+      }
       await expect(edit.getByRole('button', { name: 'Create link' })).toBeEnabled();
       await expect(guest.getByTestId('upload-files-input')).toHaveCount(0, { timeout: 60_000 });
       await page.keyboard.press('Escape');

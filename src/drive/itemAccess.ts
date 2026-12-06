@@ -14,12 +14,10 @@ import { ownDrivePathInShare, ownedShareAtPath } from './sharePeople';
 import { linkShareCovering, type LinkShare } from './linkShares';
 
 /**
- * People who were added or joined. `people` counts the others; `invite` when
- * an invite link lets more people join.
+ * People who were added or joined. `people` counts the others.
  */
 interface SharedWithPeople {
   people: number;
-  invite?: boolean;
   inherited?: boolean;
   unknownRecipients?: boolean;
 }
@@ -73,14 +71,14 @@ function sharedAccess(record: AcceptedShareRecord): PeopleAccess {
     unknownRecipients = true;
   }
   profiles.delete(record.local_profile_id);
-  return { kind: 'people', people: profiles.size, ...(unknownRecipients ? { unknownRecipients } : {}), ...(record.join_links?.some(link => !link.guest) ? { invite: true } : {}) };
+  return { kind: 'people', people: profiles.size, ...(unknownRecipients ? { unknownRecipients } : {}) };
 }
 
 /** Shared with people and open to anyone with the link: the link is the wider access, so it leads. */
 function withLink(access: PeopleAccess, link: LinkShare | null, guestRole?: 'editor' | 'reader'): ItemAccess {
   if (!link && !guestRole) return access;
-  const shared: SharedWithPeople = { people: access.people, ...(access.invite && { invite: true }), ...(access.inherited && { inherited: true }), ...(access.unknownRecipients && { unknownRecipients: true }) };
-  return { kind: link?.access === 'public' ? 'public' : 'link', ...((link?.editableByLink || guestRole === 'editor') && { editable: true }), shared };
+  const shared: SharedWithPeople = { people: access.people, ...(access.inherited && { inherited: true }), ...(access.unknownRecipients && { unknownRecipients: true }) };
+  return { kind: link?.access === 'public' ? 'public' : 'link', ...(guestRole === 'editor' && { editable: true }), shared };
 }
 
 /** The link in force over an item of a shared folder: one its owner made in My Drive, or one made in the folder. */
@@ -99,10 +97,9 @@ export function createItemAccessLookup(
   const { scope, treeName, profileId, records } = base;
   const links = base.linkShares ?? [];
   const shareDetails = (record: AcceptedShareRecord) => {
-    const guestLinks = record.join_links?.filter(link => link.v === 1 && link.guest);
     const roles = [...new Set(guestGrants(record.folder).values())];
-    const role = roles.includes('editor') || guestLinks?.some(link => link.role === 'editor') ? 'editor' as const
-      : roles.length || guestLinks?.length ? 'reader' as const : undefined;
+    const role = roles.includes('editor') ? 'editor' as const
+      : roles.length ? 'reader' as const : undefined;
     const held = profileId === record.folder.owner_profile_id ? [] : activeGuestLinks(record);
     let permission: GuestRole | undefined;
     if (held.length) {
@@ -137,7 +134,7 @@ export function createItemAccessLookup(
         const owned = ownedShareAtPath(path, profileId, records);
         if (owned) return atPath(owned.record, owned.rest, profileId);
         const link = linkShareCovering(path, profileId, links);
-        if (link) return { kind: link.access === 'public' ? 'public' : 'link', ...(link.editableByLink && { editable: true }) };
+        if (link) return { kind: link.access === 'public' ? 'public' : 'link' };
         return { kind: 'private' };
       }
       if (joined) return atPath(joined, path, profileId);
@@ -159,12 +156,10 @@ export function itemAccess(options: ItemAccessOptions): ItemAccess | null {
 /** A word or two for a badge, and a sentence for its tooltip. */
 export function describeItemAccess(access: ItemAccess): { label: string; detail: string; icon: string } {
   const people = (count: number) => (count === 1 ? '1 person' : `${count} people`);
-  const invite = (shared: SharedWithPeople) => (shared.invite ? ['People with the invite link can join'] : []);
   const sharedDetails = (shared: SharedWithPeople, besideLink = false) => [
     shared.unknownRecipients ? 'Shared access includes recipients whose account count is unknown'
       : shared.people > 0 ? `Shared with ${people(shared.people)}` : besideLink ? 'Shared with people, nobody has joined yet' : 'Shared, nobody has joined yet',
     ...(shared.inherited ? ['Access comes from the shared folder'] : []),
-    ...invite(shared),
   ];
   const alsoShared = (shared?: SharedWithPeople) => shared ? sharedDetails(shared, true) : [];
   const permission = (role?: GuestRole) => role ? [{ reader: 'You can view', commenter: 'You can comment', editor: 'You can edit' }[role]] : [];

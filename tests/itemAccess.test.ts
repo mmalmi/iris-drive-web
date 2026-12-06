@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { describeItemAccess, itemAccess } from '../src/drive/itemAccess';
+import { GUEST_LINK_LABEL } from '../src/drive/guestLinkProtocol';
 import type { AcceptedShareRecord } from '../src/drive/shareLibrary';
 
 const ME = '11111111-1111-4111-8111-111111111111';
@@ -23,8 +24,6 @@ function record(overrides: Partial<AcceptedShareRecord> & { source?: string; own
   };
 }
 
-const link = { v: 1, share_id: SHARE, owner_profile_id: ME, admin: 'a', name: 'Plans', role: 'editor', key: 'k' } as const;
-
 describe('who can open an item', () => {
   const mine = { scope: ME, treeName: 'main', profileId: ME };
 
@@ -35,10 +34,9 @@ describe('who can open an item', () => {
   });
 
   it('covers everything inside a folder I shared', () => {
-    const records = [record({ join_links: [link] })];
-    expect(itemAccess({ ...mine, path: ['Plans'], records })).toMatchObject({ kind: 'people', invite: true });
-    expect(itemAccess({ ...mine, path: ['Plans', 'Budget.irissheet'], records })).toMatchObject({ kind: 'people', invite: true });
-    expect(itemAccess({ ...mine, path: ['Plans'], records: [record({})] })).toEqual({ kind: 'people', people: 0 });
+    const records = [record({})];
+    expect(itemAccess({ ...mine, path: ['Plans'], records })).toEqual({ kind: 'people', people: 0 });
+    expect(itemAccess({ ...mine, path: ['Plans', 'Budget.irissheet'], records })).toEqual({ kind: 'people', people: 0, inherited: true });
   });
 
   it('counts other active profiles once even if the owner has several linked devices', () => {
@@ -52,20 +50,18 @@ describe('who can open an item', () => {
     expect(describeItemAccess(access!).detail).toBe('Shared with 3 people. Access comes from the shared folder');
   });
 
-  it('does not call a folder with an invite link open to anyone with the link', () => {
-    // Joining by invite takes an account and the owner's Drive letting them in.
-    const access = itemAccess({ ...mine, path: ['Plans'], records: [record({ join_links: [link] })] })!;
-    expect(access.kind).not.toBe('link');
-    expect(describeItemAccess(access).label).toBe('Shared');
-    expect(describeItemAccess(access).detail).not.toMatch(/anyone/i);
-  });
-
-  it('shows the strongest active guest link on both the document and its shared folder', () => {
-    const reader = { ...link, guest: true, role: 'reader' } as const;
-    const editor = { ...link, guest: true } as const;
+  it('shows the strongest active v2 guest link on both the document and its shared folder', () => {
+    const withGrants = (grants: NonNullable<AcceptedShareRecord['folder']['access']>['grants']) => record({
+      folder: {
+        ...record({}).folder,
+        access: { schema: 1, resource_id: SHARE, updated_at: 1, grants, devices: {}, tombstones: {}, key_epochs: {} },
+      },
+    });
+    const readerGrant = { target: { type: 'pubkey' as const, pubkey: '1'.repeat(64) }, role: 'reader' as const, status: 'active' as const, display_name: GUEST_LINK_LABEL };
+    const editorGrant = { target: { type: 'pubkey' as const, pubkey: '2'.repeat(64) }, role: 'editor' as const, status: 'active' as const, display_name: GUEST_LINK_LABEL };
     for (const path of [['Plans'], ['Plans', 'Notes.irisdoc']]) {
-      expect(itemAccess({ ...mine, path, records: [record({ join_links: [reader] })] })).toMatchObject({ kind: 'link' });
-      expect(itemAccess({ ...mine, path, records: [record({ join_links: [reader, editor] })] })).toMatchObject({ kind: 'link', editable: true });
+      expect(itemAccess({ ...mine, path, records: [withGrants([readerGrant])] })).toMatchObject({ kind: 'link' });
+      expect(itemAccess({ ...mine, path, records: [withGrants([readerGrant, editorGrant])] })).toMatchObject({ kind: 'link', editable: true });
     }
   });
 
@@ -86,7 +82,7 @@ describe('who can open an item', () => {
     expect(describeItemAccess({ kind: 'private' }).label).toBe('Private');
     expect(describeItemAccess({ kind: 'people', people: 2 }).label).toBe('Shared with 2 people');
     expect(describeItemAccess({ kind: 'people', people: 0 }).label).toBe('Shared');
-    expect(describeItemAccess({ kind: 'people', people: 1, invite: true }).detail).toBe('Shared with 1 person. People with the invite link can join');
+    expect(describeItemAccess({ kind: 'people', people: 1 }).detail).toBe('Shared with 1 person');
     expect(describeItemAccess({ kind: 'link' }).label).toBe('Anyone with the link');
     expect(describeItemAccess({ kind: 'public' }).label).toBe('Public');
   });

@@ -12,7 +12,6 @@ import { nostr, nostrStore } from '../nostr';
 import { getCurrentNostrIdentitySession, getSecretKey } from '../nostr/auth';
 import { getRefResolver } from '../refResolver';
 import { publishEvent } from '../lib/nostrPublish';
-import { isTreeLinkKey } from '../lib/treeLinkKey';
 import { isDocumentFolderName } from '../lib/documentNames';
 import { getTree } from '../store';
 import { getTreeRootSync, subscribeToTreeRoot } from '../stores/treeRoot';
@@ -23,8 +22,6 @@ import { guestGrants } from './guestLinkProtocol';
 import { activeGuestLinks, shareJoinLinkPubkey } from './shareJoinLink';
 import {
   buildLinkShareNotes,
-  editRoomOf,
-  folderRestrictedEditors,
   canSetLinkAccess,
   buildShareLinkNotes,
   LINK_SHARE_LABEL,
@@ -40,8 +37,6 @@ import {
   type LinkShare,
   type LinkSubject,
 } from './linkShares';
-import { createEditGrant, editorDecision, editorPolicyId, policyEvent } from './documentEditLink';
-import { publishDocumentEditEvent } from './documentEditRelay';
 import { KIND_DRIVE_ROOT } from './protocolTypes';
 
 const DRIVE_ID = 'main';
@@ -177,7 +172,7 @@ function tell(record: LinkShare): void {
  * publishes the item now; the same link opens it from then on. `name` names
  * the link of a whole shared folder.
  */
-export async function setLinkAccess(subject: LinkSubject, mode: LinkAccess | 'off' | 'edit', name?: string): Promise<LinkShare | null> {
+export async function setLinkAccess(subject: LinkSubject, access: LinkAccess | 'off', name?: string): Promise<LinkShare | null> {
   const me = account();
   if (!me) throw new Error('Sign in to share by link');
   const records = get(linkShares);
@@ -192,21 +187,14 @@ export async function setLinkAccess(subject: LinkSubject, mode: LinkAccess | 'of
       throw new Error('Access changed while sharing. Reopen Share to see the current permission.');
     }
   };
-  const access = mode === 'edit' ? 'link' : mode;
   const target = linkSource({ profile: me.profile, path: subject.path.join('/'), share: subject.share }, get(acceptedShares));
   if (!canSetLinkAccess(target, me.profile, me.pubkey, get(acceptedShares))) throw new Error('You cannot change this link');
-  if (mode === 'edit' && !subject.path.at(-1)?.toLowerCase().endsWith('.irisdoc')) throw new Error('Choose a document to share for editing');
-  if (mode === 'edit' && current?.edit && current.access === 'link') return current;
   if (access === 'off') {
     if (!current || current.access === 'off') return current;
-    const retired = current.edit && queueEditPolicy(current, false);
-    const record: LinkShare = { ...current, edit: undefined, editableByLink: false, access: 'off', at: Math.max(Date.now(), current.at + 1) };
+    const record: LinkShare = { ...current, access: 'off', at: Math.max(Date.now(), current.at + 1) };
     linkShares.update((items) => mergeLinkShares(items, [record]));
     tell(record);
-    await Promise.all([
-      record.npub === me.npub ? unpublish(record) : undefined,
-      retired ? confirmRestriction(retired) : undefined,
-    ]);
+    if (record.npub === me.npub) await unpublish(record);
     return record;
   }
   // A link this device made before comes back the same; another device's link stays that device's to keep current.
@@ -218,10 +206,8 @@ export async function setLinkAccess(subject: LinkSubject, mode: LinkAccess | 'of
     throw new Error(inShare ? 'This is not in the shared folder any more' : 'This is not in My Drive any more');
   }
   ensureCurrent();
-  if (mode === 'edit' && content.file) throw new Error('Choose a document to share for editing');
   const draft: LinkShare = {
     ...item,
-    ...(current?.blockedEditors?.length && { blockedEditors: current.blockedEditors }),
     ...(content.file ? { file: true } : {}),
     npub: me.npub,
     tree: mine?.tree ?? linkTreeName(subject, me.npub, records, name),
@@ -242,79 +228,9 @@ export async function setLinkAccess(subject: LinkSubject, mode: LinkAccess | 'of
     await confirmPublishedLink(me.pubkey, record.tree, record.key, content.cid);
     ensureCurrent();
   }
-  const retired = current?.edit && queueEditPolicy(current, false);
-  if (mode === 'edit') {
-    if (!isTreeLinkKey(record.key)) throw new Error('The document link is not ready yet');
-    const docName = subject.path.at(-1)!;
-    record.edit = { ...createEditGrant(me.secretKey, { npub: record.npub, tree: record.tree, name: docName }), name: docName, folderDenied: folderRestrictedEditors(record, get(acceptedShares)), policyTime: Math.floor(Date.now() / 1000) };
-    record.editableByLink = true;
-    await queueEditPolicy(record, true, record.edit.policyTime);
-    ensureCurrent();
-  }
   linkShares.update((items) => mergeLinkShares(items, [record]));
   tell(record);
-  if (retired) await confirmRestriction(retired);
   return record;
-}
-
-async function confirmRestriction(confirmation: Promise<void>): Promise<void> {
-  try { await confirmation; }
-  catch { throw new Error('Permission changed on this device. Keep Drive open while it syncs.'); }
-}
-
-const POLICY_OUTBOX = 'iris-drive.doc-edit.policy-pending.';
-const publishingPolicies = new Map<string, Promise<void>>();
-
-async function sendPolicy(key: string): Promise<void> {
-  const prior = publishingPolicies.get(key);
-  if (prior) return prior;
-  const sending = (async () => {
-    let raw: string | null;
-    while ((raw = localStorage.getItem(key))) {
-      const event: Event = JSON.parse(raw);
-      await publishDocumentEditEvent(event);
-      if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
-    }
-  })().finally(() => publishingPolicies.delete(key));
-  publishingPolicies.set(key, sending);
-  return sending;
-}
-
-/** Keep the signed decision until a relay accepts it, including when a deletion removes the local grant. */
-function queueEditPolicy(record: LinkShare, enabled: boolean, at?: number): Promise<void> {
-  const room = editRoomOf(record);
-  if (!room || !record.edit) throw new Error('Invalid document edit permission');
-  const denied = folderRestrictedEditors(record, get(acceptedShares));
-  const event = policyEvent(room, record.key, record.edit.managerSecret, { enabled, denied: denied.map(key => editorPolicyId(room, key)), blocked: record.blockedEditors?.map(key => editorPolicyId(room, key)) },
-    at ?? Math.max(Math.floor(Date.now() / 1000), record.edit.policyTime + 1));
-  return queuePolicyEvent(event);
-}
-
-function queuePolicyEvent(event: Event): Promise<void> {
-  const key = POLICY_OUTBOX + event.tags[0]![1];
-  localStorage.setItem(key, JSON.stringify(event));
-  const confirmed = sendPolicy(key);
-  // Restriction and deletion are effective locally immediately. The signed decision
-  // remains queued across restarts. A brand new edit link additionally awaits confirmation.
-  void confirmed.catch(() => {});
-  return confirmed;
-}
-
-export async function setLinkEditorAllowed(selected: LinkShare, key: string, allowed: boolean): Promise<void> {
-  const me = account();
-  const current = get(linkShares).find(r => r.profile === me?.profile && r.tree === selected.tree && r.npub === selected.npub);
-  if (!me || !current?.edit || current.edit.secret !== selected.edit?.secret || !/^[0-9a-f]{64}$/.test(key)
-    || !canSetLinkAccess(linkSource(current, get(acceptedShares)), me.profile, me.pubkey, get(acceptedShares))) throw new Error('You cannot change this permission');
-  const denied = new Set(current.blockedEditors);
-  if (allowed) denied.delete(key); else denied.add(key);
-  const policyTime = Math.max(Math.floor(Date.now() / 1000), current.edit.policyTime + 1);
-  const record = { ...current, at: Math.max(Date.now(), current.at + 1), blockedEditors: [...denied].sort(), edit: { ...current.edit, policyTime } };
-  const room = editRoomOf(current);
-  if (!room) throw new Error('Invalid document edit permission');
-  const confirmed = queuePolicyEvent(editorDecision(room, record.key, current.edit.managerSecret, key, allowed, policyTime));
-  linkShares.update(items => mergeLinkShares(items, [record]));
-  tell(record);
-  await confirmRestriction(confirmed);
 }
 
 /** Enough to undo this deletion's permission change. The key stays in the account's link store. */
@@ -333,14 +249,9 @@ export function followLinkShares(from: string[], to: string[] | null, share?: st
     .filter((record) => record.profile === me.profile && record.share === share && record.access !== 'off'
       && (record.path === at || record.path.startsWith(`${at}/`)));
   if (before.length === 0) return [];
-  for (const record of before) {
-    if (record.edit && (!to || record.path === at && to.at(-1) !== from.at(-1))) {
-      queueEditPolicy(record, false);
-    }
-  }
   const moved = before.map((record): LinkShare => (to
-    ? { ...record, ...(record.edit && record.path === at && to.at(-1) !== from.at(-1) ? { edit: undefined, editableByLink: false } : {}), path: to.join('/') + record.path.slice(at.length), at: Math.max(now, record.at + 1) }
-    : { ...record, edit: undefined, editableByLink: false, access: 'off', at: Math.max(now, record.at + 1) }));
+    ? { ...record, path: to.join('/') + record.path.slice(at.length), at: Math.max(now, record.at + 1) }
+    : { ...record, access: 'off', at: Math.max(now, record.at + 1) }));
   linkShares.update((items) => mergeLinkShares(items, moved));
   for (const record of moved) {
     if (record.access === 'off' && record.npub === me.npub) void unpublish(record).catch(() => undefined);
@@ -386,38 +297,14 @@ export function watchLinkShares(): () => void {
   let toldOthers = '';
   const toldMembers = new Map<string, string>();
   let waiting: Event[] = [];
-  let retry: ReturnType<typeof setTimeout> | undefined;
-  let stopped = false;
-  function retryPolicies() {
-    if (stopped) return;
-    clearTimeout(retry);
-    const keys = Object.keys(localStorage).filter(key => key.startsWith(POLICY_OUTBOX));
-    if (!keys.length) return;
-    void Promise.allSettled(keys.map(sendPolicy)).then(results => {
-      if (!stopped && results.some(result => result.status === 'rejected')) retry = setTimeout(retryPolicies, 5000);
-    });
-  }
-  window.addEventListener('online', retryPolicies);
-  retryPolicies();
 
   const republish = async () => {
     timer = null;
     const me = account();
     if (!me) return;
-    retryPolicies();
     const done = retired();
     for (const record of get(linkShares)) {
       if (record.profile !== me.profile || record.npub !== me.npub) continue;
-      if (record.edit && record.access === 'link') {
-        const denied = folderRestrictedEditors(record, get(acceptedShares));
-        if (JSON.stringify(denied) !== JSON.stringify(record.edit.folderDenied ?? [])) {
-          const policyTime = Math.max(Math.floor(Date.now() / 1000), record.edit.policyTime + 1);
-          const updated = { ...record, at: Math.max(Date.now(), record.at + 1), edit: { ...record.edit, folderDenied: denied, policyTime } };
-          queueEditPolicy(updated, true, policyTime);
-          linkShares.update(items => mergeLinkShares(items, [updated]));
-          tell(updated);
-        }
-      }
       if (record.access === 'off') {
         if (!done.has(`${record.tree}@${record.at}`)) await unpublish(record).catch(() => undefined);
         continue;
@@ -533,9 +420,6 @@ export function watchLinkShares(): () => void {
   const stopShares = acceptedShares.subscribe(() => refresh(true));
   const stopSession = nostrStore.subscribe(() => refresh(false));
   return () => {
-    stopped = true;
-    clearTimeout(retry);
-    window.removeEventListener('online', retryPolicies);
     stopRecords();
     stopShares();
     stopSession();
