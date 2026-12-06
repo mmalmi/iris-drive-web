@@ -69,7 +69,7 @@
   let taken = $state.raw<ReadonlyMap<string, number | null>>(new Map());
   let ready = $state(false);
   /** What the last walk to finish found, shown until the walk of a changed tree finishes. */
-  let settled: { scopes: string; photos: Photo[] } = { scopes: '', photos: [] };
+  let settled: { scopes: string; photos: Photo[]; albumFolders: Album[] } = { scopes: '', photos: [], albumFolders: [] };
 
   let dating = $derived(photoDating(found, taken));
   let albumFolders = $state.raw<Album[]>([]);
@@ -149,19 +149,23 @@
     // Direct subfolders of My Drive/Photos are albums even before their first photo.
     const parent = photosPlace;
     const photosRoot = list.find((root) => root.scope === parent?.scope);
-    albumFolders = parent && photosRoot ? (driveWalk(photosRoot)?.found ?? [])
+    const nextFolders: Album[] = parent && photosRoot ? (driveWalk(photosRoot)?.found ?? [])
       .filter(({ path, entry }) => entry.type === LinkType.Dir && !isDocumentFolderName(entry.name)
         && path.length === parent.path.length + 1 && parent.path.every((part, i) => path[i] === part))
       .map(({ path, entry }) => ({ path, scope: parent.scope, key: albumKey(parent.scope, path), name: entry.name, photos: [] })) : [];
     const now = list.flatMap((root) => photosFound(root, driveWalk(root)?.found ?? []));
     const done = driveWalkDone(list);
-    if (settled.scopes !== scopeKey) settled = { scopes: scopeKey, photos: [] };
+    if (settled.scopes !== scopeKey) settled = { scopes: scopeKey, photos: [], albumFolders: [] };
     if (done) {
       settled.photos = now;
+      settled.albumFolders = nextFolders;
     } else {
       const seen = new Set(now.map((photo) => photo.href));
       now.push(...settled.photos.filter((photo) => !seen.has(photo.href)));
+      const seenAlbums = new Set(nextFolders.map((item) => item.key));
+      nextFolders.push(...settled.albumFolders.filter((item) => !seenAlbums.has(item.key)));
     }
+    albumFolders = nextFolders;
     found = now;
     walkDone = done;
     readPhotoDates(now);
@@ -541,7 +545,7 @@
   {/if}
 
   <div class="flex-1 overflow-auto" data-scroll-root data-testid="photos-scroll">
-    {#if found.length === 0 && walking}
+    {#if found.length === 0 && albums.length === 0 && walking}
       <div class="flex justify-center py-16 text-text-3">
         <span class="i-lucide-loader-2 animate-spin text-2xl" title="Looking for photos"></span>
       </div>
