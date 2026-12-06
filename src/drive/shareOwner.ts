@@ -4,11 +4,7 @@ import { generateSecretKey, type Event } from 'nostr-tools';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { checkpointSharedComments } from './commentHistory';
 import { guestGrants, linkMode, type GuestRole } from './guestLinkProtocol';
-import {
-  activeLinkContributors,
-  contributorToResolved,
-  type LinkContributor,
-} from './guestContributors';
+import { nostr, nostrStore } from '../nostr';
 import { getCurrentNostrIdentitySession, getSecretKey } from '../nostr/auth';
 import { saveOwnTreeRoot } from '../nostr/trees';
 import { publishEvent } from '../lib/nostrPublish';
@@ -17,13 +13,11 @@ import { getTree } from '../store';
 import { getTreeRootSync, waitForTreeRoot } from '../stores/treeRoot';
 import { ownDisplayName } from './ownDisplayName';
 import {
-  KIND_DRIVE_ROOT,
   projectNostrIdentityRoster,
   sharedFolderAppKeyCanAdmin,
   sharedFolderAuthorizedWriterPubkeys,
   shareRecipientsForResolvedRecipient,
   type NostrIdentityId,
-  type ShareRecipient,
   type ShareRole,
 } from './protocol';
 import { projectSharedFolderKeys } from './protocolShareSnapshot';
@@ -38,16 +32,22 @@ import {
 } from './shareAdmin';
 import {
   encodeShareJoinLink,
+  joinRequestNeedsApproval,
   buildShareAddedNotices,
+  bindJoinRoster,
   shareJoinLinkPubkey,
+  shareJoinRequestFilter,
+  shareRecipientsFromJoinRequest,
   type ShareJoinLink,
 } from './shareJoinLink';
 import { acceptedShares, refreshAcceptedShares, upsertAcceptedShare, type AcceptedShareRecord } from './shareLibrary';
+import { admitGuest, addDirectRole, keepDirectRole, withdrawJoinLink } from './shareGuestAccess';
+export { hasLinkOnlyAccess } from './shareGuestAccess';
 
 /**
  * Sharing as the owner, in the browser: turn a folder or document of this
- * Drive into a shared folder, hand out v2 links, manage direct members, and
- * promote verified link contributors when removing an edit link.
+ * Drive into a shared folder, hand out join links, and add the people who
+ * open them.
  */
 
 const DRIVE_ID = 'main';
@@ -149,15 +149,15 @@ async function makeShareFromDrive(path: string[], displayName: string): Promise<
   return record;
 }
 
-/** Read an existing v2 link without changing access. */
+/** Read an existing link without changing access. */
 export function joinLinkUrl(
   record: AcceptedShareRecord,
   role: GuestRole,
-  options: { doc?: string; origin?: string } = {},
+  options: { doc?: string; origin?: string; version?: 1 | 2 } = {},
 ): string | null {
-  const link = record.join_links?.find(item => item.v === 2 && linkMode(item) === role);
+  const link = record.join_links?.find(item => item.v === (options.version ?? 2) && linkMode(item) === role);
   if (!link || record.pending_link?.key === link.key) return null;
-  if (guestGrants(record.folder).get(shareJoinLinkPubkey(link)) !== role) return null;
+  if (link.v === 2 && guestGrants(record.folder).get(shareJoinLinkPubkey(link)) !== role) return null;
   const source = record.folder.source_path.split('/').at(-1);
   const doc = options.doc ?? record.root_item ?? (isDocumentFolderName(source) ? source : undefined);
   return encodeShareJoinLink({ ...link, ...(doc ? { doc } : {}) }, options.origin ?? 'https://drive.iris.to');
@@ -188,12 +188,8 @@ export function createJoinLink(shareId: NostrIdentityId, mode: GuestRole): Promi
     const current = ownRecord(shareId);
     const folder = setGuestLinkGrant(current.folder, secretKey, shareJoinLinkPubkey(link), mode, now());
     await retainCommentsForChange(current, folder, secretKey);
-    storeRecord({
-      ...current,
-      folder,
-      join_links: [...(current.join_links ?? []).filter(old => old.v !== 2 || linkMode(old) !== mode), link],
-      pending_link: { mode, key: link.key },
-    });
+    storeRecord({ ...current, folder, join_links: [...(current.join_links ?? []).filter(old => old.v !== 2 || linkMode(old) !== mode), link],
+      pending_link: { mode, key: link.key } });
     await finishPendingLink(shareId, secretKey);
   });
 }
@@ -202,44 +198,6 @@ async function checkpointGuestRoots(record: AcceptedShareRecord): Promise<void> 
   if (![...guestGrants(record.folder).values()].includes('editor')) return;
   const { checkpointGuestDrive } = await import('./guestCheckpoint');
   await checkpointGuestDrive(record.share_id);
-}
-
-/** Fetch latest guest room heads so an admin sees verified link contributors immediately in Share UI. */
-export async function refreshLinkContributors(shareId: NostrIdentityId): Promise<void> {
-  const session = getCurrentNostrIdentitySession();
-  const secretKey = getSecretKey();
-  if (!session || session.status !== 'active' || !secretKey) return;
-  const record = ownRecords(session.profileId).find((item) => item.share_id === shareId);
-  if (!record || !sharedFolderAppKeyCanAdmin(record.folder, projectSharedFolderKeys(record.folder), session.appKeyPubkey)) {
-    return;
-  }
-  if (![...guestGrants(record.folder).values()].includes('editor')) return;
-  const [{ openGuestRooms, verifiedGuestHead }, { getWorkerAdapter }, { getNostrRelayUrls }] = await Promise.all([
-    import('./guestRooms'),
-    import('../workerAdapter'),
-    import('../nostr/client'),
-  ]);
-  const rooms = openGuestRooms(record.folder, [secretKey]);
-  const adapter = getWorkerAdapter();
-  if (!rooms.length || !adapter?.queryEvents) return;
-  const topics = rooms.map((room) => room.topic);
-  const reports = await Promise.allSettled(
-    getNostrRelayUrls().map((relay) => adapter.queryEvents!([{ kinds: [KIND_DRIVE_ROOT], '#d': topics }], {
-      relays: [relay],
-      cache: 'network-only',
-      localEcho: false,
-      isolated: true,
-      sources: [],
-      deadline: Date.now() + 5000,
-    })),
-  );
-  for (const report of reports) {
-    if (report.status !== 'fulfilled') continue;
-    for (const event of report.value.events as Event[]) {
-      const room = rooms.find((item) => event.tags[0]?.[0] === 'd' && event.tags[0]?.[1] === item.topic);
-      if (room) verifiedGuestHead(room, record.folder, event);
-    }
-  }
 }
 
 async function publishLinkChange(shareId: string, key: Uint8Array) {
@@ -307,6 +265,9 @@ async function saveAccessChange(record: AcceptedShareRecord, next: AcceptedShare
  * A folder's files are readable by the devices its latest version was wrapped
  * for. After membership changes, publish this device's version again so it is
  * wrapped for exactly the current members, and holds everything written so far.
+ * The version is rebuilt from the roots this device holds, since a change of
+ * members makes it forget the one it had; no relay is waited for, because
+ * someone just let in is looking at a spinner until this goes out.
  */
 async function republishShareRoot(shareId: NostrIdentityId, confirmStored = false): Promise<boolean> {
   const before = getTreeRootSync(shareId, DRIVE_ID);
@@ -322,7 +283,7 @@ async function republishShareRoot(shareId: NostrIdentityId, confirmStored = fals
   return publishNostrIdentityDriveRootIfAvailable(DRIVE_ID, root, { rootScopeId: shareId, confirmStored });
 }
 
-/** Serialize membership and link changes so concurrent updates build on the latest ACL. */
+/** Serialize membership and link changes so a queued join sees the latest link and grants. */
 let accessChanges: Promise<void> = Promise.resolve();
 function serializeAccessChange<T>(change: () => Promise<T>): Promise<T> {
   const run = () => {
@@ -347,22 +308,11 @@ function changeAccess(shareId: string, apply: (record: AcceptedShareRecord, key:
   });
 }
 
-function pruneLinkContributors(
-  contributors: Record<string, LinkContributor> | undefined,
-  predicate: (contributor: LinkContributor) => boolean,
-): Record<string, LinkContributor> | undefined {
-  if (!contributors) return undefined;
-  const remaining = Object.fromEntries(
-    Object.entries(contributors).filter(([, contributor]) => predicate(contributor)),
-  );
-  return Object.keys(remaining).length > 0 ? remaining : undefined;
-}
-
-export function removeJoinLink(
-  shareId: NostrIdentityId,
-  mode: GuestRole,
-  options: { keepContributors?: NostrIdentityId[] } = {},
-): Promise<void> {
+export function removeJoinLink(shareId: NostrIdentityId, mode: GuestRole, version: 1 | 2 = 2): Promise<void> {
+  if (version === 1) {
+    if (mode === 'commenter') return Promise.resolve();
+    return changeAccess(shareId, (record, key) => withdrawJoinLink(record, mode, key, now()));
+  }
   const { session } = ownerContext();
   return serializeAccessChange(async () => {
     const { session: active, secretKey } = ownerContext();
@@ -372,91 +322,26 @@ export function removeJoinLink(
     if (!link) return;
     await checkpointGuestRoots(record);
     const current = ownRecord(shareId);
-    const grantPubkey = shareJoinLinkPubkey(link);
-    const keepSet = new Set(options.keepContributors ?? []);
-    const promoted: LinkContributor[] = mode === 'editor' && keepSet.size > 0
-      ? activeLinkContributors(current.folder, current.link_contributors).filter(
-          (contributor) => contributor.grant_pubkey === grantPubkey && keepSet.has(contributor.profile_id),
-        )
-      : [];
-    const alreadyIn = new Set(Object.keys(projectSharedFolderKeys(current.folder).active_facets));
-    const promoteRecipients: ShareRecipient[] = promoted.flatMap((contributor) =>
-      shareRecipientsForResolvedRecipient(contributorToResolved(contributor), 'editor'),
-    );
-    const notifyPubkeys = [...new Set(
-      promoteRecipients.map((recipient) => recipient.app_pubkey).filter((pk) => !alreadyIn.has(pk)),
-    )];
-    const folder = setGuestLinkGrant(current.folder, secretKey, grantPubkey, null, now(), promoteRecipients);
+    const folder = setGuestLinkGrant(current.folder, secretKey, shareJoinLinkPubkey(link), null, now());
     await retainCommentsForChange(current, folder, secretKey);
-    const remainingContributors = pruneLinkContributors(
-      current.link_contributors,
-      (contributor) => contributor.grant_pubkey !== grantPubkey && !keepSet.has(contributor.profile_id),
-    );
-    storeRecord({
-      ...current,
-      folder,
-      link_contributors: remainingContributors,
-      pending_link: { mode, key: link.key, removing: true },
-    });
+    storeRecord({ ...current, folder, pending_link: { mode, key: link.key, removing: true } });
     await finishPendingLink(shareId, secretKey);
-    if (notifyPubkeys.length > 0) {
-      const notices = buildShareAddedNotices(secretKey, {
-        v: 1,
-        share_id: shareId,
-        owner_profile_id: folder.owner_profile_id,
-        name: folder.display_name,
-        role: 'editor',
-      }, notifyPubkeys, now());
-      await Promise.all(notices.map((event) => publishEvent(event)));
-    }
   });
-}
-
-export async function promoteLinkContributor(
-  shareId: NostrIdentityId,
-  profileId: NostrIdentityId,
-): Promise<void> {
-  const { secretKey } = ownerContext();
-  let notifyPubkeys: string[] = [];
-  await changeAccess(shareId, (record, key) => {
-    const contributor = activeLinkContributors(record.folder, record.link_contributors)
-      .find((item) => item.profile_id === profileId);
-    if (!contributor) throw new Error('Contributor not found for this share link');
-    const alreadyIn = new Set(Object.keys(projectSharedFolderKeys(record.folder).active_facets));
-    const recipients = shareRecipientsForResolvedRecipient(contributorToResolved(contributor), 'editor');
-    notifyPubkeys = [...new Set(recipients.map((r) => r.app_pubkey).filter((pk) => !alreadyIn.has(pk)))];
-    return {
-      ...record,
-      link_contributors: pruneLinkContributors(record.link_contributors, (item) => item.profile_id !== profileId),
-      folder: addShareRecipients(record.folder, key, recipients, now()),
-    };
-  });
-  if (notifyPubkeys.length > 0) {
-    const { folder } = ownRecord(shareId);
-    const notices = buildShareAddedNotices(secretKey, {
-      v: 1,
-      share_id: shareId,
-      owner_profile_id: folder.owner_profile_id,
-      name: folder.display_name,
-      role: 'editor',
-    }, notifyPubkeys, now());
-    await Promise.all(notices.map((event) => publishEvent(event)));
-  }
 }
 
 export function changeShareMemberRole(shareId: NostrIdentityId, profileId: NostrIdentityId, role: ShareRole): Promise<void> {
   return changeAccess(shareId, (record, key) => ({
-    ...record,
+    ...keepDirectRole(record, profileId, role),
     folder: setShareMemberRole(record.folder, key, profileId, role, now()),
   }));
 }
 
 export function removeShareMember(shareId: NostrIdentityId, profileId: NostrIdentityId): Promise<void> {
-  return changeAccess(shareId, (record, key) => ({
-    ...record,
-    link_contributors: pruneLinkContributors(record.link_contributors, (item) => item.profile_id !== profileId),
-    folder: revokeShareMember(record.folder, key, profileId, now()),
-  }));
+  return changeAccess(shareId, (record, key) => {
+    const guests = { ...record.guest_access };
+    delete guests[profileId];
+    return { ...record, guest_access: guests, folder: revokeShareMember(record.folder, key, profileId, now()) };
+  });
 }
 
 /** Thrown when relays know no devices for a person, so they cannot be added directly. */
@@ -468,8 +353,8 @@ export class NoDevicesFoundError extends Error {
 
 /**
  * Add a person by their key. Their devices are looked up on relays first,
- * the one wait in sharing; then they are added and their devices are told so
- * they find it in Shared with me.
+ * the one wait in sharing; then they are added like anyone who joined by
+ * link, and their devices are told so they find it in Shared with me.
  */
 export async function addPersonToShare(
   shareId: NostrIdentityId,
@@ -495,9 +380,9 @@ export async function addPersonToShare(
     }
   }
   const recipient = { ...resolved, display_name: displayName?.trim() || resolved.display_name };
+  // One change at a time: each builds on the access list the one before produced.
   await changeAccess(shareId, (record, key) => ({
-    ...record,
-    link_contributors: pruneLinkContributors(record.link_contributors, (item) => item.profile_id !== resolved.profile_id),
+    ...addDirectRole(record, resolved.profile_id, role),
     folder: addShareRecipients(record.folder, key, shareRecipientsForResolvedRecipient(recipient, role), now()),
   }));
   const { folder } = ownRecord(shareId);
@@ -509,4 +394,61 @@ export async function addPersonToShare(
     role,
   }, resolved.app_pubkeys, now());
   await Promise.all(notices.map((event) => publishEvent(event)));
+}
+
+/** Add the person behind a join request, if the request is valid and still needed. */
+export function approveJoinRequest(event: Event): Promise<void> {
+  // One at a time: each approval builds on the access list the previous one produced.
+  return serializeAccessChange(async () => {
+    const { session, secretKey } = ownerContext();
+    for (const record of ownRecords(session.profileId)) {
+      const link = record.join_links?.find((item) => item.v === 1 && shareJoinLinkPubkey(item) === event.pubkey);
+      if (!link) continue;
+      const request = shareRecipientsFromJoinRequest(link, event);
+      if (link.guest) {
+        await saveAccessChange(record, admitGuest(record, link, request, secretKey, now()));
+      } else if (joinRequestNeedsApproval(record.folder, request.profileId, request.requester, { linkRole: link.role })) {
+        const bound = bindJoinRoster(record, request);
+        if (!bound) return;
+        await saveAccessChange(record, {
+          ...addDirectRole(bound, request.profileId, link.role),
+          folder: addShareRecipients(record.folder, secretKey, request.recipients, now()),
+        });
+      }
+      return;
+    }
+  }).catch((error) => {
+    console.warn('[share] Could not add a person who asked to join:', error);
+  });
+}
+
+/**
+ * While Drive is open, listen for people opening this device's join links.
+ * Requests made while it was closed are still on the relays and arrive first.
+ */
+export function watchJoinRequests(): () => void {
+  let subscription: { stop: () => void } | null = null;
+  let watched = '';
+  const refresh = () => {
+    const session = getCurrentNostrIdentitySession();
+    const pubkeys = session?.status === 'active' && nostrStore.getState().pubkey === session.appKeyPubkey
+      ? ownRecords(session.profileId).flatMap((record) => (record.join_links ?? []).filter(link => link.v === 1).map(shareJoinLinkPubkey)).sort()
+      : [];
+    const key = pubkeys.join(',');
+    if (key === watched) return;
+    watched = key;
+    subscription?.stop();
+    subscription = null;
+    if (pubkeys.length === 0) return;
+    const sub = nostr.subscribe(shareJoinRequestFilter(pubkeys), { closeAfterHistory: false });
+    sub.on('event', (event: Event) => { void approveJoinRequest(event); });
+    subscription = sub;
+  };
+  const stopShares = acceptedShares.subscribe(refresh);
+  const stopSession = nostrStore.subscribe(refresh);
+  return () => {
+    stopShares();
+    stopSession();
+    subscription?.stop();
+  };
 }

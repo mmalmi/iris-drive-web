@@ -166,42 +166,45 @@ export function revokeShareMember(
   return next;
 }
 
-/** Link keys receive wraps, but are never added as devices authorized to write roots.
- * Optionally stages permanent member promotions before rotating the key epoch once. */
-export function setGuestLinkGrant(
+/** Apply all guest role changes in one snapshot and rotate the key once if anyone loses access. */
+export function updateShareGuestRoles(
   folder: SharedFolder,
-  signer: Uint8Array,
-  pubkey: string,
-  role: GuestRole | null,
-  time: number,
-  promoteRecipients: ShareRecipient[] = [],
+  signerSecretKey: Uint8Array,
+  roles: ReadonlyMap<string, ShareRole | undefined>,
+  requestedAt: number,
 ): SharedFolder {
+  if (!roles.size) return folder;
+  const next = editableCopy(folder, signerSecretKey);
+  const access = next.access as Access;
+  if (roles.has(next.owner_profile_id) || roles.has(signerProfileId(next, signerSecretKey) ?? '')) {
+    throw new Error('Cannot change the folder owner');
+  }
+  let expired = false;
+  access.grants = access.grants.filter(grant => {
+    if (grant.target.type !== 'id' || !roles.has(grant.target.id)) return true;
+    const role = roles.get(grant.target.id);
+    if (role) {
+      grant.role = role;
+      return true;
+    }
+    // Keep device bindings to verify this profile when it presents a fresh link.
+    expired = true;
+    return false;
+  });
+  const at = nextUpdateTime(access, requestedAt);
+  if (expired) rotateShareKey(next, signerSecretKey, latestEpoch(access) + 1, at);
+  else access.updated_at = at;
+  return next;
+}
+
+/** Link keys receive wraps, but are never added as devices authorized to write roots. */
+export function setGuestLinkGrant(folder: SharedFolder, signer: Uint8Array, pubkey: string, role: GuestRole | null, time: number): SharedFolder {
   const next = editableCopy(folder, signer);
   const access = next.access as Access;
   if (access.devices[pubkey] || access.tombstones[pubkey]) throw new Error('Invalid link key');
-  let stamp = nextUpdateTime(access, time);
-  if (promoteRecipients.length > 0) {
-    const members = snapshotMembers(access);
-    for (const recipient of promoteRecipients) {
-      if (!/^[0-9a-f]{64}$/.test(recipient.app_pubkey)) throw new Error('Invalid device key');
-      if (members[recipient.profile_id]?.status === 'revoked') {
-        throw new Error('This person was removed from the folder');
-      }
-      upsertGrant(access, {
-        target: { type: 'id', id: recipient.profile_id },
-        role: recipient.role,
-        status: 'active',
-        ...optional('representative_npub_hint', recipient.representative_npub_hint),
-        ...optional('display_name', recipient.display_name),
-      });
-      upsertDevice(access, recipient.app_pubkey, recipient.profile_id, recipient.label, stamp);
-      access.updated_at = Math.max(access.updated_at, stamp);
-      stamp += 1;
-    }
-  }
   access.grants = access.grants.filter(grant => !(isGuestGrant(grant) && grant.target.type === 'pubkey' && grant.target.pubkey === pubkey));
   if (role) access.grants.push({ target: { type: 'pubkey', pubkey }, role: role === 'commenter' ? 'reader' : role, status: 'active', display_name: role === 'commenter' ? COMMENT_LINK_LABEL : GUEST_LINK_LABEL });
-  rotateShareKey(next, signer, latestEpoch(access) + 1, nextUpdateTime(access, stamp));
+  rotateShareKey(next, signer, latestEpoch(access) + 1, nextUpdateTime(access, time));
   return next;
 }
 

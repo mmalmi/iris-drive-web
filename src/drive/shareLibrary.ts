@@ -11,7 +11,7 @@ import {
   type SharedFolder,
   type SharedFolderView,
 } from './protocol';
-import { isLinkContributor, type LinkContributor } from './guestContributors';
+import type { GuestAccess } from './shareGuestAccess';
 import { activeGuestLinks, shareJoinLinkPubkey, type ShareJoinLink } from './shareJoinLink';
 import { shareKeyStatusLabel, shareRoleLabel, shareRootWriteAuthorizationLabel } from './protocolShareBase';
 
@@ -30,8 +30,10 @@ export interface AcceptedShareRecord {
   opened_links?: ShareJoinLink[];
   pending_link?: { mode: string; key: string; removing?: true };
   root_item?: string;
-  /** Admin-verified profiles that published edits through an active v2 edit link. */
-  link_contributors?: Record<string, LinkContributor>;
+  /** The issuing device's record of member permissions supplied by guest links. */
+  guest_access?: Record<string, GuestAccess>;
+  /** First authenticated roster event for each joined profile, retained across link rotation. */
+  join_roster_origins?: Record<string, string>;
 }
 
 /** A folder this profile shared itself: it stays in My Drive, not in Shared with me. */
@@ -200,13 +202,11 @@ export function upsertAcceptedShare(
     root_item: incoming.root_item ?? (ownerChanged ? undefined : existing?.root_item),
     opened_links: incoming.opened_links || existing?.opened_links
       ? [...new Map([...(ownerChanged ? [] : existing?.opened_links ?? []), ...(incoming.opened_links ?? [])]
-          .filter(link => link.v === 2)
           .map(link => [link.key, link])).values()] : undefined,
-    link_contributors: Object.hasOwn(incoming, 'link_contributors') || ownerChanged
-      ? incoming.link_contributors
-      : existing?.link_contributors,
+    join_roster_origins: incoming.join_roster_origins ?? (ownerChanged ? undefined : existing?.join_roster_origins),
+    guest_access: incoming.guest_access ?? (ownerChanged ? undefined : existing?.guest_access),
     ...((incoming.join_links ?? (ownerChanged ? undefined : existing?.join_links))
-      ? { join_links: (incoming.join_links ?? (ownerChanged ? undefined : existing?.join_links))?.filter(link => link.v === 2) }
+      ? { join_links: incoming.join_links ?? (ownerChanged ? undefined : existing?.join_links) }
       : {}),
   };
   return [
@@ -292,18 +292,12 @@ function normalizeAcceptedShareRecord(value: unknown): AcceptedShareRecord | nul
     invite_payload: record.invite_payload,
     folder: record.folder,
     shortcuts: Array.isArray(record.shortcuts) ? record.shortcuts.filter(isShareShortcut) : [],
-    ...(record.link_contributors && typeof record.link_contributors === 'object'
-      ? (() => {
-          const valid = Object.fromEntries(
-            Object.entries(record.link_contributors).filter(([, entry]) => isLinkContributor(entry)),
-          );
-          return Object.keys(valid).length > 0 ? { link_contributors: valid } : {};
-        })()
-      : {}),
+    ...(record.join_roster_origins ? { join_roster_origins: record.join_roster_origins } : {}),
+    ...(record.guest_access ? { guest_access: record.guest_access } : {}),
     ...(typeof record.root_item === 'string' && { root_item: record.root_item }),
     ...(record.pending_link && { pending_link: record.pending_link }),
-    ...(Array.isArray(record.opened_links) ? { opened_links: record.opened_links.filter((l) => l?.v === 2) } : {}),
-    ...(Array.isArray(record.join_links) ? { join_links: record.join_links.filter((l) => l?.v === 2) } : {}),
+    ...(Array.isArray(record.opened_links) ? { opened_links: record.opened_links } : {}),
+    ...(Array.isArray(record.join_links) ? { join_links: record.join_links } : {}),
   };
 }
 

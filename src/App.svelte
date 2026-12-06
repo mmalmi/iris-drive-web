@@ -111,10 +111,15 @@
       void start();
     };
   }
+  // Join links this device handed out are answered.
+  const watchJoins = once(() => import('./drive/shareOwner').then(({ watchJoinRequests }) => watchJoinRequests()));
   // Folders people share with this account directly show up.
   const watchAdded = once(() => import('./drive/shareJoin').then(({ watchSharesAddedToMe }) => watchSharesAddedToMe()));
   // Items shared by link stay current on the device that shares them.
   const watchLinks = once(() => import('./drive/linkShareSync').then(({ watchLinkShares }) => watchLinkShares()));
+  $effect(() => {
+    if ($acceptedShares.some((record) => record.join_links?.length)) watchJoins();
+  });
   $effect(() => {
     if (!$nostrStore.isLoggedIn) return;
     watchAdded();

@@ -13,11 +13,6 @@ const WRITER = 'iris-drive/guest-writer/v2/';
 const ROOM = utf8ToBytes('iris-drive/guest-room/v2\0');
 const MAX_ENVELOPE = 100_000;
 
-export interface SealedContributor {
-  ciphertext: string;
-  wraps: Record<string, string>;
-}
-
 export function guestGrants(folder: SharedFolder): Map<string, GuestRole> {
   const links = new Map<string, GuestRole>();
   for (const grant of folder.access?.grants ?? []) {
@@ -40,7 +35,7 @@ export function guestRoom(epoch: Uint8Array) {
   return { secret, topic: bytesToHex(sha256(secret)) };
 }
 export type GuestRoom = ReturnType<typeof guestRoom>;
-export type GuestProof = { grant: Event; announcement: Event; root?: Event; contributor?: SealedContributor };
+export type GuestProof = { grant: Event; announcement: Event; root?: Event };
 
 export function makeGuestProof(shareId: string, link: Uint8Array, device: Uint8Array, outer: string): GuestProof {
   const deviceKey = getPublicKey(device);
@@ -54,15 +49,7 @@ export function makeGuestProof(shareId: string, link: Uint8Array, device: Uint8A
 }
 
 export function sealGuestHead(room: GuestRoom, outer: Uint8Array, proof: GuestProof, at: number): Event {
-  // Never emit contributor identity on a rootless enrollment head.
-  const payload: GuestProof = proof.root
-    ? { grant: proof.grant, announcement: proof.announcement, root: proof.root, ...(proof.contributor ? { contributor: proof.contributor } : {}) }
-    : { grant: proof.grant, announcement: proof.announcement };
-  let content = nip44.v2.encrypt(JSON.stringify(payload), room.secret);
-  if (content.length > MAX_ENVELOPE && payload.contributor) {
-    const withoutContributor: GuestProof = { grant: payload.grant, announcement: payload.announcement, root: payload.root };
-    content = nip44.v2.encrypt(JSON.stringify(withoutContributor), room.secret);
-  }
+  const content = nip44.v2.encrypt(JSON.stringify(proof), room.secret);
   if (content.length > MAX_ENVELOPE) throw new Error('Too many recipients for this room head');
   return finalizeEvent({
     kind: KIND_DRIVE_ROOT, created_at: at, tags: [['d', room.topic]], content,
@@ -79,18 +66,11 @@ function hasAddress(event: Event, address: string): boolean {
     && event.tags[0][0] === 'd' && event.tags[0][1] === address;
 }
 
-function isSealedContributor(value: unknown): value is SealedContributor {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as Partial<SealedContributor>;
-  return typeof candidate.ciphertext === 'string'
-    && !!candidate.wraps && typeof candidate.wraps === 'object' && !Array.isArray(candidate.wraps);
-}
-
 /** All role checks use the latest admin ACL. The shared room alone can only read. */
 export function readGuestHead(room: GuestRoom, folder: SharedFolder, event: Event): GuestProof | null {
   try {
     if (!hasAddress(event, room.topic) || !event.content || event.content.length > MAX_ENVELOPE || !authentic(event)) return null;
-    const { grant, announcement, root, contributor } = JSON.parse(nip44.v2.decrypt(event.content, room.secret)) as GuestProof;
+    const { grant, announcement, root } = JSON.parse(nip44.v2.decrypt(event.content, room.secret)) as GuestProof;
     const links = guestGrants(folder);
     const writer = announcement.pubkey;
     if (links.get(grant.pubkey) !== 'editor' || links.has(writer) || folder.access?.tombstones?.[writer]
@@ -100,12 +80,7 @@ export function readGuestHead(room: GuestRoom, folder: SharedFolder, event: Even
     if (root !== undefined && (root.kind !== KIND_DRIVE_ROOT || root.pubkey !== writer
       || root.tags.filter(tag => tag[0] === 'd').length !== 1
       || root.tags.find(tag => tag[0] === 'd')?.[1] !== driveRootDTag(folder.share_id, 'main') || !authentic(root))) return null;
-    return {
-      grant,
-      announcement,
-      ...(root && { root }),
-      ...(root && isSealedContributor(contributor) ? { contributor } : {}),
-    };
+    return { grant, announcement, ...(root && { root }) };
   } catch {
     return null;
   }

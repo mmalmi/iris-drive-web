@@ -397,22 +397,8 @@ async function publishDriveRootNow(
   if (privateLink && share) {
     const room = share.rooms.find(item => item.epoch === share.epoch);
     if (!room) return false;
-    const [{ publishGuestHead }, { recipientEvidenceForAppKey }, { ownDisplayName }] = await Promise.all([
-      import('./guestRooms'),
-      import('./shareAdmin'),
-      import('./ownDisplayName'),
-    ]);
-    const contributorEvidence = recipientEvidenceForAppKey({
-      appKeySecretKey: secretKey,
-      profileId: session.profileId,
-      rosterOps: session.rosterOps ?? [],
-      displayName: await ownDisplayName(session),
-      acceptedAt: Math.floor(Date.now() / 1000),
-    });
-    await publishGuestHead(rootScopeId, room, privateLink, secretKey, rawEvent, {
-      folder: share.record.folder,
-      contributorEvidence,
-    });
+    const { publishGuestHead } = await import('./guestRooms');
+    await publishGuestHead(rootScopeId, room, privateLink, secretKey, rawEvent);
   } else {
     const publishing = publishEvent(rawEvent);
     if (options.confirmStored) {
