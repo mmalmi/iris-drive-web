@@ -383,4 +383,53 @@ describe('WorkerAdapter public graph bootstrap policy', () => {
       vi.useRealTimers();
     }
   });
+
+  test('restarts worker when init replies with an error or times out, and recovers after max restarts on online', async () => {
+    vi.useFakeTimers();
+    const adapter = new WorkerAdapter(FakeWorker as unknown as new () => Worker, {
+      relays: ['wss://relay.example'],
+      pubkey: '11'.repeat(32),
+    });
+    try {
+      const initializing = adapter.init();
+      const first = FakeWorker.latest!;
+      const firstInitId = first.posted[0].message.id as string;
+      expect(first.posted[0].message.type).toBe('init');
+
+      // 1) Worker replies with an init error: must trigger crash recovery instead of hanging forever.
+      first.emit({ type: 'error', id: firstInitId, error: 'IndexedDB blocked' });
+      await vi.advanceTimersByTimeAsync(1_000);
+      const second = FakeWorker.latest!;
+      expect(second).not.toBe(first);
+
+      // 2) Worker hangs during init: init timeout must trigger restart.
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(2_000);
+      const third = FakeWorker.latest!;
+      expect(third).not.toBe(second);
+
+      // 3) Exhaust remaining restart attempts; worker stays stopped until network returns online.
+      let current = third;
+      for (let i = 3; i <= 10; i++) {
+        current.emit({ type: 'error', id: current.posted[0].message.id as string, error: 'offline' });
+        await vi.advanceTimersByTimeAsync(30_000);
+        current = FakeWorker.latest!;
+      }
+      // One more failure hits maxRestartAttempts (10) — no automatic respawn after backoff.
+      const beforeExhausted = current;
+      beforeExhausted.emit({ type: 'error', id: beforeExhausted.posted[0].message.id as string, error: 'still offline' });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(FakeWorker.latest).toBe(beforeExhausted);
+
+      // Returning online immediately resets restartAttempts and spawns a fresh worker that resolves init().
+      adapter.recover();
+      const recovered = FakeWorker.latest!;
+      expect(recovered).not.toBe(beforeExhausted);
+      recovered.emit({ type: 'ready' });
+      await initializing;
+    } finally {
+      adapter.close();
+      vi.useRealTimers();
+    }
+  });
 });

@@ -14,7 +14,7 @@ import type { WorkerAdapterConfig, WorkerConstructor } from './workerAdapterCore
 
 export class WorkerAdapter extends WorkerAdapterSocial {}
 
-export type BackendAdapter = Omit<WorkerAdapter, 'setP2PProvider' | 'setNostrSource' | 'queryEvents' | 'ingestEvents' | 'onIdentityChange' | 'refreshSocialGraph' | 'runDriveBackup' | 'stopDriveBackup' | 'onDriveBackupProgress' | 'measureDriveHolding'> & {
+export type BackendAdapter = Omit<WorkerAdapter, 'setP2PProvider' | 'setNostrSource' | 'queryEvents' | 'ingestEvents' | 'onIdentityChange' | 'refreshSocialGraph' | 'runDriveBackup' | 'stopDriveBackup' | 'onDriveBackupProgress' | 'measureDriveHolding' | 'recover'> & {
   measureDriveHolding?: WorkerAdapter['measureDriveHolding'];
   runDriveBackup?: WorkerAdapter['runDriveBackup'];
   stopDriveBackup?: WorkerAdapter['stopDriveBackup'];
@@ -25,6 +25,7 @@ export type BackendAdapter = Omit<WorkerAdapter, 'setP2PProvider' | 'setNostrSou
   queryEvents?: WorkerAdapter['queryEvents'];
   ingestEvents?: WorkerAdapter['ingestEvents'];
   onIdentityChange?: WorkerAdapter['onIdentityChange'];
+  recover?: WorkerAdapter['recover'];
 };
 
 let instance: BackendAdapter | null = null;

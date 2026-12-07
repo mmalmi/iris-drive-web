@@ -55,8 +55,13 @@ export class WorkerAdapterCore {
   protected ready = false;
   protected readyPromise: Promise<void> | null = null;
   protected readyResolve: (() => void) | null = null;
+  protected initRequestId: string | null = null;
+  protected initTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  protected restartTimer: ReturnType<typeof setTimeout> | null = null;
+  protected closed = false;
   protected restartAttempts = 0;
   private recovering = false;
+  private onlineListener: (() => void) | null = null;
   protected maxRestartAttempts = 10;
 
   // Heartbeat monitoring - detects unresponsive workers (infinite loops, deadlocks)
@@ -64,6 +69,7 @@ export class WorkerAdapterCore {
   protected unansweredPings = 0;
   protected readonly HEARTBEAT_INTERVAL_MS = 5000;  // Send ping every 5s while the page is shown
   protected readonly HEARTBEAT_MISSED_LIMIT = 3;  // 3 missed beats = unresponsive
+  protected readonly INIT_TIMEOUT_MS = 30000;
   protected readonly DEFAULT_REQUEST_TIMEOUT_MS = 120000;
   protected readonly BLOSSOM_PUSH_REQUEST_TIMEOUT_MS = 600000;
 
@@ -124,9 +130,11 @@ export class WorkerAdapterCore {
    * Initialize the worker and wait for it to be ready
    */
   async init(): Promise<void> {
+    if (this.closed) throw new Error('Worker closed');
     if (this.ready) return;
     if (this.readyPromise) return this.readyPromise;
 
+    this.ensureOnlineRecoveryListener();
     this.readyPromise = new Promise((resolve) => {
       this.readyResolve = resolve;
     });
@@ -136,33 +144,106 @@ export class WorkerAdapterCore {
     return this.readyPromise;
   }
 
-  protected spawnWorker() {
-    if (this.workerFactory instanceof URL) {
-      // URL object - recommended approach
-      this.worker = new Worker(this.workerFactory, { type: 'module' });
-    } else if (typeof this.workerFactory === 'string') {
-      // URL string
-      this.worker = new Worker(this.workerFactory, { type: 'module' });
-    } else {
-      // Vite worker constructor from ?worker import
-      this.worker = new this.workerFactory();
+  /**
+   * Restart a failed or backed-off worker immediately (e.g. after returning online).
+   */
+  recover(): void {
+    if (this.closed) return;
+    if (this.ready && this.worker) return;
+    this.restartAttempts = 0;
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
     }
-    this.setupMessageHandler();
-    this.setupErrorHandler();
+    if (!this.worker) {
+      this.spawnWorker();
+    }
+  }
 
-    // Send init message
-    this.worker.postMessage({
-      type: 'init',
-      id: generateRequestId(),
-      config: this.config,
-      p2pProviderEnabled: this.p2pProvider !== null,
-    } as ExtendedWorkerRequest);
+  protected ensureOnlineRecoveryListener(): void {
+    if (this.onlineListener || typeof globalThis.addEventListener !== 'function') return;
+    this.onlineListener = () => {
+      if (!this.ready && !this.closed) {
+        this.recover();
+      }
+    };
+    globalThis.addEventListener('online', this.onlineListener);
+  }
+
+  protected clearInitTimeout(): void {
+    if (this.initTimeoutId) {
+      clearTimeout(this.initTimeoutId);
+      this.initTimeoutId = null;
+    }
+  }
+
+  protected cleanupRecovery(): void {
+    this.closed = true;
+    this.clearInitTimeout();
+    this.initRequestId = null;
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    if (this.onlineListener && typeof globalThis.removeEventListener === 'function') {
+      globalThis.removeEventListener('online', this.onlineListener);
+    }
+    this.onlineListener = null;
+    this.readyResolve = null;
+    this.readyPromise = null;
+  }
+
+  protected spawnWorker() {
+    if (this.closed) return;
+    this.clearInitTimeout();
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+
+    try {
+      if (this.workerFactory instanceof URL) {
+        // URL object - recommended approach
+        this.worker = new Worker(this.workerFactory, { type: 'module' });
+      } else if (typeof this.workerFactory === 'string') {
+        // URL string
+        this.worker = new Worker(this.workerFactory, { type: 'module' });
+      } else {
+        // Vite worker constructor from ?worker import
+        this.worker = new this.workerFactory();
+      }
+      this.setupMessageHandler();
+      this.setupErrorHandler();
+
+      const initId = generateRequestId();
+      this.initRequestId = initId;
+      this.initTimeoutId = setTimeout(() => {
+        this.initTimeoutId = null;
+        if (!this.ready && !this.closed && this.initRequestId === initId) {
+          console.error('[WorkerAdapter] Worker init timed out, restarting...');
+          void this.handleWorkerCrash();
+        }
+      }, this.INIT_TIMEOUT_MS);
+
+      // Send init message
+      this.worker.postMessage({
+        type: 'init',
+        id: initId,
+        config: this.config,
+        p2pProviderEnabled: this.p2pProvider !== null,
+      } as ExtendedWorkerRequest);
+    } catch (error) {
+      console.error('[WorkerAdapter] Failed to start worker:', error);
+      void this.handleWorkerCrash();
+    }
   }
 
   protected setupMessageHandler() {
-    if (!this.worker) return;
+    const worker = this.worker;
+    if (!worker) return;
 
-    this.worker.onmessage = async (e: MessageEvent<WorkerResponse>) => {
+    worker.onmessage = async (e: MessageEvent<WorkerResponse>) => {
+      if (this.worker !== worker || this.closed) return;
       // The worker package emits a few deployed message variants that lag behind
       // its exported protocol union, so the adapter validates by switch cases.
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -170,6 +251,8 @@ export class WorkerAdapterCore {
 
       switch (msg.type) {
         case 'ready':
+          this.clearInitTimeout();
+          this.initRequestId = null;
           this.ready = true;
           this.restartAttempts = 0;
           this.flushMessageQueue();
@@ -190,7 +273,12 @@ export class WorkerAdapterCore {
           break;
 
         case 'error':
-          if (msg.id) {
+          if (msg.id && msg.id === this.initRequestId) {
+            this.clearInitTimeout();
+            this.initRequestId = null;
+            console.error('[WorkerAdapter] Worker init failed:', msg.error);
+            void this.handleWorkerCrash();
+          } else if (msg.id) {
             this.rejectPending(msg.id, new Error(msg.error));
           } else {
             console.error('[WorkerAdapter] Worker error:', msg.error);
@@ -309,9 +397,11 @@ export class WorkerAdapterCore {
   }
 
   protected setupErrorHandler() {
-    if (!this.worker) return;
+    const worker = this.worker;
+    if (!worker) return;
 
-    this.worker.onerror = (error) => {
+    worker.onerror = (error) => {
+      if (this.worker !== worker || this.closed) return;
       // Try to get more details from the error event
       const errorEvent = error as ErrorEvent;
       console.error('[WorkerAdapter] Worker crashed:', {
@@ -321,7 +411,7 @@ export class WorkerAdapterCore {
         colno: errorEvent.colno,
         error: errorEvent.error,
       });
-      this.handleWorkerCrash();
+      void this.handleWorkerCrash();
     };
   }
 
@@ -353,7 +443,11 @@ export class WorkerAdapterCore {
   }
 
   protected async handleWorkerCrash() {
+    if (this.closed) return;
+    if (this.restartTimer) return;
     this.recovering = true;
+    this.clearInitTimeout();
+    this.initRequestId = null;
     this.stopHeartbeat();
     this.sourceBridge?.();
     this.sourceBridge = null;
@@ -378,11 +472,14 @@ export class WorkerAdapterCore {
       const delay = Math.min(1000 * Math.pow(2, this.restartAttempts - 1), 30000);
       console.log(`[WorkerAdapter] Restarting worker in ${delay}ms (attempt ${this.restartAttempts})`);
 
-      await new Promise((resolve) => setTimeout(resolve, delay));
-
-      this.spawnWorker();
+      this.restartTimer = setTimeout(() => {
+        this.restartTimer = null;
+        if (!this.closed) {
+          this.spawnWorker();
+        }
+      }, delay);
     } else {
-      console.error('[WorkerAdapter] Max restart attempts exceeded');
+      console.error('[WorkerAdapter] Max restart attempts exceeded; waiting for network recovery');
     }
   }
 

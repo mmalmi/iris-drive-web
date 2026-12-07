@@ -186,6 +186,7 @@ export class WorkerAdapterSocial extends WorkerAdapterNostr {
   // ============================================================================
 
   close(): void {
+    this.cleanupRecovery();
     this.stopHeartbeat();
     this.sourceBridge?.();
     this.sourceBridge = null;
