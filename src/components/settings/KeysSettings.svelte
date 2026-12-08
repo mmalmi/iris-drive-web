@@ -6,10 +6,19 @@
    */
   import CopyButton from '@iris/svelte-ui/CopyButton.svelte';
   import CopyText from '@iris/svelte-ui/CopyText.svelte';
-  import { getNsec, nostrStore } from '../../nostr';
+  import { nip19 } from 'nostr-tools';
+  import { getCurrentNostrIdentitySession, getNsec, nostrStore } from '../../nostr';
+  import { activeSocialProfileFacets, projectNostrIdentityRoster } from '../../drive/protocol';
 
   let isLoggedIn = $derived($nostrStore.isLoggedIn);
   let publicKey = $derived($nostrStore.npub ?? '');
+  let linkedSocialNpubs = $derived.by(() => {
+    void $nostrStore;
+    const session = getCurrentNostrIdentitySession();
+    if (!session || session.status !== 'active') return [];
+    const projection = projectNostrIdentityRoster(session.profileId, session.rosterOps);
+    return activeSocialProfileFacets(projection).map((facet) => nip19.npubEncode(facet.pubkey));
+  });
   let hasSecretKey = $derived.by(() => {
     isLoggedIn;
     return Boolean(getNsec());
@@ -29,6 +38,18 @@
   {#if !isLoggedIn}
     <p class="bg-surface-2 rounded p-3 text-sm text-text-3">Sign in to see your keys.</p>
   {:else}
+    {#if linkedSocialNpubs.length > 0}
+      <section data-testid="keys-linked-social-section">
+        <h3 class="text-xs font-medium text-muted uppercase tracking-wide mb-3">Linked Nostr identity</h3>
+        <div class="bg-surface-2 rounded p-3 space-y-2">
+          {#each linkedSocialNpubs as npub (npub)}
+            <CopyText text={npub} class="text-sm" testId="settings-linked-social-npub" />
+          {/each}
+          <p class="text-xs text-text-3">Share this npub so friends can invite all your Drive devices. It has no access to your files.</p>
+        </div>
+      </section>
+    {/if}
+
     <section>
       <h3 class="text-xs font-medium text-muted uppercase tracking-wide mb-3">Your public key</h3>
       <div class="bg-surface-2 rounded p-3 space-y-2">

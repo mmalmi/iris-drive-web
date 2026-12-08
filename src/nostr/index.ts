@@ -59,6 +59,13 @@ export {
   type DriveRecoveryRemoveAppKeyResult,
   type DriveRecoveryRequest,
 } from './auth';
+export {
+  linkDriveSocialProfile,
+  unlinkDriveSocialProfile,
+  revokeDriveSocialProfileWithSigner,
+  type DriveSocialProfileLinkResult,
+  type DriveSocialProfileRevokeResult,
+} from './socialProfileAuth';
 
 // Tree management exports
 export {

@@ -16,6 +16,10 @@ import type {
 import { isHex32 } from './protocolJson';
 import { projectNostrIdentityRoster } from './protocolProfileProjection';
 import { activeShareKeyRecipients } from './protocolShareAccess';
+import {
+  isAcceptanceRevokedForPurpose,
+  type SignedNostrIdentityKeyRevocation,
+} from './socialProfile';
 
 export function sharedFolderKeyRecipientPubkeys(folder: SharedFolder): string[] {
   const projection = projectSharedFolderKeys(folder);
@@ -28,6 +32,7 @@ export function resolveShareRecipientFromProfileEvidence(
   rosterOps: SignedNostrIdentityRosterOp[],
   acceptances: SignedNostrIdentityFacetAcceptance[],
   displayName?: string,
+  revocations: SignedNostrIdentityKeyRevocation[] = [],
 ): ResolvedShareRecipient {
   const normalizedRepresentative = representativePubkey.trim().toLowerCase();
   if (!isHex32(normalizedRepresentative)) {
@@ -50,10 +55,10 @@ export function resolveShareRecipientFromProfileEvidence(
   if (!representativeFacet) {
     throw new Error(`representative pubkey is not active in NostrIdentity ${profileId}`);
   }
-  if (!representativeHasActiveSelfLink(projection, normalizedRepresentative, representativeFacet, matchingAcceptances)) {
+  if (!representativeHasActiveSelfLink(projection, normalizedRepresentative, representativeFacet, matchingAcceptances, revocations)) {
     throw new Error('representative pubkey has no active self-signed profile link');
   }
-  const appPubkeys = acceptedShareAppPubkeys(projection, matchingAcceptances);
+  const appPubkeys = acceptedShareAppPubkeys(projection, matchingAcceptances, revocations);
   if (appPubkeys.length === 0) {
     throw new Error('resolved NostrIdentity has no accepted AppKeys for sharing');
   }
@@ -63,7 +68,7 @@ export function resolveShareRecipientFromProfileEvidence(
     representative_npub: nip19.npubEncode(normalizedRepresentative),
     display_name: displayName ?? representativeFacet.label,
     app_pubkeys: appPubkeys,
-    linked_social_pubkeys: acceptedSocialPubkeys(projection, matchingAcceptances),
+    linked_social_pubkeys: acceptedSocialPubkeys(projection, matchingAcceptances, revocations),
   };
 }
 
@@ -99,13 +104,14 @@ export function representativeHasActiveSelfLink(
   representativePubkey: string,
   facet: NostrIdentityFacet,
   acceptances: SignedNostrIdentityFacetAcceptance[],
+  revocations: SignedNostrIdentityKeyRevocation[] = [],
 ): boolean {
   return (
     facetHasPurpose(facet, 'social_profile')
-    && hasActiveFacetAcceptance(projection, representativePubkey, 'social_profile', acceptances)
+    && hasActiveFacetAcceptance(projection, representativePubkey, 'social_profile', acceptances, revocations)
   ) || (
     facetHasPurpose(facet, 'app_key')
-    && hasActiveFacetAcceptance(projection, representativePubkey, 'app_key', acceptances)
+    && hasActiveFacetAcceptance(projection, representativePubkey, 'app_key', acceptances, revocations)
   );
 }
 
@@ -132,11 +138,12 @@ export function evidenceRepresentativePubkey(evidence: ShareRecipientProfileEvid
 export function acceptedShareAppPubkeys(
   projection: NostrIdentityRosterProjection,
   acceptances: SignedNostrIdentityFacetAcceptance[],
+  revocations: SignedNostrIdentityKeyRevocation[] = [],
 ): string[] {
   return Object.values(projection.active_facets)
     .filter((facet) => facetHasPurpose(facet, 'app_key'))
     .filter((facet) => Boolean(facet.capabilities?.can_receive_secret_wraps))
-    .filter((facet) => hasActiveFacetAcceptance(projection, facet.pubkey, 'app_key', acceptances))
+    .filter((facet) => hasActiveFacetAcceptance(projection, facet.pubkey, 'app_key', acceptances, revocations))
     .map((facet) => facet.pubkey)
     .sort();
 }
@@ -144,10 +151,11 @@ export function acceptedShareAppPubkeys(
 export function acceptedSocialPubkeys(
   projection: NostrIdentityRosterProjection,
   acceptances: SignedNostrIdentityFacetAcceptance[],
+  revocations: SignedNostrIdentityKeyRevocation[] = [],
 ): string[] {
   return Object.values(projection.active_facets)
     .filter((facet) => facetHasPurpose(facet, 'social_profile'))
-    .filter((facet) => hasActiveFacetAcceptance(projection, facet.pubkey, 'social_profile', acceptances))
+    .filter((facet) => hasActiveFacetAcceptance(projection, facet.pubkey, 'social_profile', acceptances, revocations))
     .map((facet) => facet.pubkey)
     .sort();
 }
@@ -157,12 +165,14 @@ export function hasActiveFacetAcceptance(
   facetPubkey: string,
   purpose: NostrIdentityKeyPurpose,
   acceptances: SignedNostrIdentityFacetAcceptance[],
+  revocations: SignedNostrIdentityKeyRevocation[] = [],
 ): boolean {
   return acceptances.some((acceptance) => (
     acceptance.content.facet_pubkey === facetPubkey
     && acceptance.content.profile_id === projection.profile_id
     && acceptance.content.purposes.includes(purpose)
     && isFacetAcceptanceActiveInRoster(acceptance, projection)
+    && !isAcceptanceRevokedForPurpose(acceptance, purpose, revocations)
   ));
 }
 

@@ -17,3 +17,4 @@ export * from './protocolShareProjection';
 export * from './protocolShareRecipients';
 export * from './protocolShareValidation';
 export * from './protocolShareView';
+export * from './socialProfile';
