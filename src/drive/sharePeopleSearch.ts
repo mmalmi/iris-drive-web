@@ -4,7 +4,7 @@ import { nhashDecode, nhashEncode, type CID } from '@hashtree/core';
 import { SearchIndex } from '@hashtree/index';
 import { localStore } from '../store';
 import { getCurrentNostrIdentitySession, nostr, nostrStore } from '../nostr';
-import { getFollows } from '../utils/socialGraph';
+import { getFollows, socialGraphStore, syncSocialGraphRoot } from '../utils/socialGraph';
 import { refreshSocialGraph } from '../lib/socialGraphRefresh';
 import { indexUsers, searchUsers, type UserIndexEntry } from '../stores/searchIndex';
 import { getProfileSync } from '../stores/profile';
@@ -206,8 +206,21 @@ export function searchPeopleToShare(
   const again = () => { void show().catch(() => undefined); };
   showAgain = again;
   // Follow lists for ranking catch up in the background, at most every few minutes.
+  const rootSynced = withTimeout(syncSocialGraphRoot(), null, 500);
   refreshSocialGraph();
+  let graphInitialized = false;
+  const unsubGraph = socialGraphStore.subscribe(() => {
+    if (!graphInitialized) {
+      graphInitialized = true;
+      return;
+    }
+    if (!current) return;
+    void withTimeout(indexFollowedPeople(), undefined, 1500)
+      .then(() => show())
+      .catch(() => undefined);
+  });
   void (async () => {
+    await rootSynced;
     // The follow list is the worker's; asking it does not wait for relays.
     await withTimeout(indexFollowedPeople(), undefined, 1500);
     await show();
@@ -219,6 +232,7 @@ export function searchPeopleToShare(
   });
   return () => {
     current = false;
+    unsubGraph();
     if (showAgain === again) showAgain = null;
   };
 }

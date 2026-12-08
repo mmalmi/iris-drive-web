@@ -23,6 +23,7 @@ import { getRuntimeHtreeServerUrl } from './lib/htreeRuntime';
 import { syncNativeTreeRootCache } from './lib/nativeTreeRootCache';
 import { treeRootRegistry } from './TreeRootRegistry';
 import { nostrStore } from './nostr/store';
+import { NativeSocialGraph } from './nativeSocialGraph';
 import type { BackendAdapter } from './workerAdapter';
 import type { WorkerInitIdentity } from './lib/workerInit';
 import {
@@ -61,6 +62,7 @@ export class NativeBackendAdapter implements BackendAdapter {
   private socialGraphVersionCallback: ((version: number) => void) | null = null;
   private readonly subscriptions = new Map<string, SubscriptionRecord>();
   private readonly followsSubscriptions = new Map<string, FollowsSubscription>();
+  private readonly socialGraph: NativeSocialGraph;
   private blossomBandwidth: WorkerBlossomBandwidthStats = EMPTY_BLOSSOM_BANDWIDTH;
   private blossomSession: WorkerBlossomUploadProgress | null = null;
 
@@ -70,6 +72,9 @@ export class NativeBackendAdapter implements BackendAdapter {
     this.identity = { pubkey: config.pubkey, nsec: config.nsec };
     this.relays = Array.isArray(config.relays) ? [...config.relays] : [];
     this.blossomServers = Array.isArray(config.blossomServers) ? [...config.blossomServers] : [];
+    this.socialGraph = new NativeSocialGraph(config.pubkey, this.runtime, (version) => {
+      this.socialGraphVersionCallback?.(version);
+    });
   }
 
   async init(): Promise<void> {
@@ -453,23 +458,24 @@ export class NativeBackendAdapter implements BackendAdapter {
   registerMediaPort(_port: MessagePort, _debug?: boolean): void {}
 
   async initSocialGraph(rootPubkey?: string): Promise<{ version: number; size: number }> {
-    if (rootPubkey) {
-      this.socialGraphVersionCallback?.(1);
-    }
-    return { version: 0, size: 0 };
+    return this.socialGraph.init(rootPubkey);
   }
 
-  async setSocialGraphRoot(_pubkey: string): Promise<void> {
-    this.socialGraphVersionCallback?.(1);
+  async setSocialGraphRoot(pubkey: string): Promise<void> {
+    await this.socialGraph.setRoot(pubkey);
   }
 
-  handleSocialGraphEvents(_events: SocialGraphEvent[]): void {}
+  handleSocialGraphEvents(events: SocialGraphEvent[]): void {
+    this.socialGraph.handleEvents(events as unknown as Parameters<NativeSocialGraph['handleEvents']>[0]);
+  }
 
-  async getFollowDistance(_pubkey: string): Promise<number> {
-    return 1000;
+  async getFollowDistance(pubkey: string): Promise<number> {
+    return this.socialGraph.getFollowDistance(pubkey);
   }
 
   async getFollows(pubkey: string): Promise<string[]> {
+    const graphFollows = await this.socialGraph.getFollows(pubkey);
+    if (graphFollows.length > 0) return graphFollows;
     const { getFollowsSync } = await import('./stores/follows');
     const cached = getFollowsSync(pubkey);
     if (cached) return cached.follows;
@@ -477,8 +483,8 @@ export class NativeBackendAdapter implements BackendAdapter {
     return getFollowsSync(pubkey)?.follows ?? [];
   }
 
-  async getFollowedByFriends(_pubkey: string): Promise<string[]> {
-    return [];
+  async getFollowedByFriends(pubkey: string): Promise<string[]> {
+    return this.socialGraph.getFollowedByFriends(pubkey);
   }
 
   private watchFollows(pubkey: string): void {
@@ -490,20 +496,24 @@ export class NativeBackendAdapter implements BackendAdapter {
   }
 
   async getSocialGraphSize(): Promise<number> {
+    const size = await this.socialGraph.getSize();
+    if (size > 0) return size;
     const myPubkey = nostrStore.getState().pubkey;
     if (!myPubkey) return 0;
     return (await this.getFollows(myPubkey)).length;
   }
 
-  async getUsersByDistance(_distance: number): Promise<string[]> {
-    return [];
+  async getUsersByDistance(distance: number): Promise<string[]> {
+    return this.socialGraph.getUsersByDistance(distance);
   }
 
   async setIdentity(pubkey: string, nsec?: string): Promise<void> {
     this.identity = { pubkey, nsec };
+    await this.socialGraph.setRoot(pubkey);
   }
 
   close(): void {
+    this.socialGraph.close();
     for (const { sub } of this.subscriptions.values()) {
       sub.close();
     }

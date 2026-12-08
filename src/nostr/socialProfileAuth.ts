@@ -105,6 +105,8 @@ export async function linkDriveSocialProfile(
       : appendCurrentNostrIdentitySessionRosterOps(session.profileId, nextRosterOps);
     if (!updated) throw new Error('Drive user session is no longer active');
 
+    void import('../utils/socialGraph').then(({ syncSocialGraphRoot }) => syncSocialGraphRoot({ force: true }));
+
     publishIdentityInBackground(async () => {
       await publishDriveIdentityRosterOps(nextRosterOps);
       await publishSignedIdentityEventJson(parsedAcceptance.event_json);
@@ -147,6 +149,7 @@ export async function unlinkDriveSocialProfile(socialPubkey: string): Promise<No
   const nextRosterOps = [...rosterOps, unlinkOp];
   const updated = appendCurrentNostrIdentitySessionRosterOps(session.profileId, nextRosterOps);
   if (!updated) throw new Error('Drive user session is no longer active');
+  void import('../utils/socialGraph').then(({ syncSocialGraphRoot }) => syncSocialGraphRoot({ force: true }));
   publishIdentityInBackground(() => publishDriveIdentityRosterOps(nextRosterOps));
   return updated;
 }
