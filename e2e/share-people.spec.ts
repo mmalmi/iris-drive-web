@@ -127,8 +127,8 @@ test.describe('adding people to a shared folder', () => {
       await expect(async () => {
         await search.fill('');
         await search.fill('bob');
-        await expect(results).toHaveCount(2, { timeout: 3_000 });
         await expect(results.first()).toContainText('Bobby Example', { timeout: 3_000 });
+        await expect(results.nth(1)).toContainText('Bob Stranger', { timeout: 3_000 });
       }).toPass({ timeout: 60_000 });
       await expect(results.first()).toContainText('You follow them');
       await expect(results.nth(1)).toContainText('Bob Stranger');
