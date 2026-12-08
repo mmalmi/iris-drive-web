@@ -11,7 +11,6 @@
   import { ownDisplayName, readOwnNameBase, saveOwnName } from '../../drive/ownDisplayName';
   import { Avatar } from '../User';
   import UserSettings from './UserSettings.svelte';
-  import SocialProfileSettings from './SocialProfileSettings.svelte';
   import RecoveryPhraseSettings from './RecoveryPhraseSettings.svelte';
   import LogoutDialog from '../Modals/LogoutDialog.svelte';
 
@@ -167,11 +166,6 @@
   </section>
 
   {#if isLoggedIn}
-    <section id="nostr-identity" class="scroll-mt-4">
-      <h3 class="text-xs font-medium text-muted uppercase tracking-wide mb-3">Nostr identity</h3>
-      <SocialProfileSettings />
-    </section>
-
     <section id="recovery-phrase" bind:this={recoverySection} class="scroll-mt-4">
       <h3 class="text-xs font-medium text-muted uppercase tracking-wide mb-3">Recovery phrase</h3>
       <RecoveryPhraseSettings />
