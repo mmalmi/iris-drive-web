@@ -84,6 +84,10 @@ function monthFromName(name: string): number {
 /** The order a locale writes a date's day, month and year in. */
 export type DateOrder = 'dmy' | 'mdy' | 'ymd';
 
+function isSlashDayFirst(first: number, second: number, order: DateOrder): boolean {
+  return order === 'dmy' ? second <= 12 || first > 12 : first > 12 && second <= 12;
+}
+
 const TIME = String.raw`(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])\.?[Mm]\.?)?`;
 const TIME_ONLY = new RegExp(`^${TIME}$`);
 const DATE_PATTERNS: Array<{ pattern: RegExp; read: (m: RegExpExecArray, order: DateOrder) => [number, number, number] | null }> = [
@@ -94,7 +98,7 @@ const DATE_PATTERNS: Array<{ pattern: RegExp; read: (m: RegExpExecArray, order: 
     pattern: /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})(?!\d)/,
     read: (m, order) => {
       const [first, second] = [Number(m[1]), Number(m[2])];
-      const dayFirst = order === 'dmy' ? second <= 12 || first > 12 : first > 12 && second <= 12;
+      const dayFirst = isSlashDayFirst(first, second, order);
       return dayFirst ? [fullYear(m[3]), second, first] : [fullYear(m[3]), first, second];
     },
   },
@@ -147,7 +151,9 @@ export function parseDateText(input: string, order: DateOrder = 'mdy'): ParsedDa
     const ymd = read(match, order);
     if (!ymd || !isValidYmd(ymd[0], ymd[1], ymd[2])) return null;
     const days = serialFromYmd(ymd[0], ymd[1], ymd[2]);
-    const slashes = /^\d{1,2}\//.test(text) ? { order: (Number(match[1]) === ymd[2] && Number(match[2]) === ymd[1] ? 'dmy' : 'mdy') as DateOrder } : {};
+    const slashes = /^\d{1,2}\//.test(text)
+      ? { order: (isSlashDayFirst(Number(match[1]), Number(match[2]), order) ? 'dmy' : 'mdy') as DateOrder }
+      : {};
     const rest = text.slice(match[0].length).replace(/^[T ]\s*/, '');
     if (!rest) return { serial: days, kind: 'date', ...slashes };
     const timeMatch = TIME_ONLY.exec(rest);

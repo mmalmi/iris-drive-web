@@ -55,6 +55,8 @@ describe('dates', () => {
     }
     expect(parseDateText('2026-11-13 18:30')).toEqual({ serial: day + 0.770_833_333_333_333_3, kind: 'datetime' });
     expect(parseDateText('2026-11-13T06:00:00')?.serial).toBe(day + 0.25);
+    expect(parseDateText('12/12/2026', 'mdy')).toEqual({ serial: serialFromYmd(2026, 12, 12), kind: 'date', order: 'mdy' });
+    expect(parseDateText('12/12/2026', 'dmy')).toEqual({ serial: serialFromYmd(2026, 12, 12), kind: 'date', order: 'dmy' });
     expect(parseDateText('6:30 pm')).toEqual({ serial: 18.5 / 24, kind: 'time' });
     expect(parseDateText('2026-02-30')).toBeNull();
     expect(parseDateText('13/13/2026')).toBeNull();
