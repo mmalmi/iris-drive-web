@@ -8,7 +8,7 @@ import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
 import { PluginKey } from '@tiptap/pm/state';
 import type * as Y from 'yjs';
-import { cssColour, fontSizeCss, selectAllText, validAlign, validFontSize } from './richText';
+import { cssColour, fontSizeCss, linkHref, selectAllText, validAlign, validFontSize } from './richText';
 
 /**
  * What the editor writes into the stored text carries one of its plugin keys
@@ -113,7 +113,7 @@ export function createTextEditor(options: TextEditorOptions): Editor {
         code: false,
         horizontalRule: false,
         // Addresses become links as they are typed or pasted; they open while presenting, not while typing.
-        link: { openOnClick: false, defaultProtocol: 'https' },
+        link: { openOnClick: false, defaultProtocol: 'https', isAllowedUri: (url) => Boolean(linkHref(url)) },
         // A list at the end of a box must not grow an empty line after it.
         trailingNode: false,
         dropcursor: false,

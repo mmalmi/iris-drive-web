@@ -4,6 +4,7 @@ import { zipSync, strToU8 } from 'fflate';
 import { generateSecretKey, getPublicKey } from 'nostr-tools';
 import * as Y from 'yjs';
 import { hardenHtreeResponseHeaders } from '../src/lib/swResponseHeaders';
+import { guessMimeType } from '../src/lib/swMime';
 import { boundedUnzipSync, sanitizeArchivePath } from '../src/lib/boundedUnzip';
 import { extractArchive, getArchiveFileList } from '../src/utils/compression';
 import { renderMarkdownHtml } from '../src/lib/markdown';
@@ -49,6 +50,12 @@ describe('security hardening regressions', () => {
       hardenHtreeResponseHeaders(pdfHeaders);
       expect(pdfHeaders.get('Content-Security-Policy')).toBe("script-src 'none'; frame-ancestors 'self'");
       expect(pdfHeaders.get('Content-Disposition')).toBe('attachment; filename="evil_.._bad_doc.pdf"');
+
+      expect(guessMimeType('script.js')).toBe('application/octet-stream');
+      expect(guessMimeType('component.jsx')).toBe('application/octet-stream');
+      expect(guessMimeType('page.html')).toBe('application/octet-stream');
+      expect(guessMimeType('feed.xml')).toBe('application/octet-stream');
+      expect(guessMimeType('document.pdf')).toBe('application/pdf');
     });
   });
 
