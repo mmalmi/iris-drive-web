@@ -564,7 +564,9 @@ export async function stopHashtreeBrowserP2P(): Promise<void> {
   fipsDesiredKey = '';
   fipsActiveKey = '';
   fipsRuntimeReadyFor = null;
-  getWorkerAdapter()?.setP2PProvider?.(null);
+  const adapter = getWorkerAdapter();
+  adapter?.setP2PProvider?.(null);
+  await adapter?.setNostrSource?.(null)?.catch(() => undefined);
   await fipsSyncTail.catch(() => undefined);
   await stopDriveFipsRuntime();
 }

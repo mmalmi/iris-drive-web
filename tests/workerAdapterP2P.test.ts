@@ -124,12 +124,32 @@ describe('WorkerAdapter external P2P bridge', () => {
     expect(worker.posted.at(-1)?.message).toMatchObject({
       type: 'setP2PProviderState',
       enabled: true,
+      peerListSupported: true,
+      aggregateRouting: false,
+    });
+
+    adapter.setP2PProvider({ fetch: async () => null, listPeerIds: () => [], aggregateRouting: true });
+    expect(worker.posted.at(-1)?.message).toMatchObject({
+      type: 'setP2PProviderState',
+      enabled: true,
+      peerListSupported: true,
+      aggregateRouting: true,
+    });
+
+    adapter.setP2PProvider({ fetch: async () => null });
+    expect(worker.posted.at(-1)?.message).toMatchObject({
+      type: 'setP2PProviderState',
+      enabled: true,
+      peerListSupported: false,
+      aggregateRouting: true,
     });
 
     adapter.setP2PProvider(null);
     expect(worker.posted.at(-1)?.message).toMatchObject({
       type: 'setP2PProviderState',
       enabled: false,
+      peerListSupported: false,
+      aggregateRouting: false,
     });
     adapter.close();
   });
@@ -138,7 +158,7 @@ describe('WorkerAdapter external P2P bridge', () => {
     vi.useFakeTimers();
     try {
       const { adapter, worker } = await initializedAdapter();
-      adapter.setP2PProvider({ fetch: async () => null, listPeerIds: () => [] });
+      adapter.setP2PProvider({ fetch: async () => null, listPeerIds: () => [], aggregateRouting: true });
 
       worker.onerror?.({} as ErrorEvent);
       await vi.advanceTimersByTimeAsync(1_000);
@@ -148,6 +168,8 @@ describe('WorkerAdapter external P2P bridge', () => {
       expect(replacement?.posted[0]?.message).toMatchObject({
         type: 'init',
         p2pProviderEnabled: true,
+        p2pPeerListSupported: true,
+        p2pAggregateRouting: true,
       });
       replacement?.emit({ type: 'ready' });
       adapter.close();
@@ -222,10 +244,11 @@ describe('WorkerAdapter external P2P bridge', () => {
     adapter.close();
   });
 
-  test('returns provider bytes to a worker P2P request', async () => {
+  test('returns provider bytes to a worker P2P request without transferring cached buffer directly', async () => {
     const { adapter, worker } = await initializedAdapter();
-    const fetch = vi.fn(async () => new Uint8Array([1, 2, 3]));
-    adapter.setP2PProvider({ fetch, listPeerIds: () => ['peer-a'] });
+    const cachedBytes = new Uint8Array([1, 2, 3]);
+    const fetch = vi.fn(async () => cachedBytes);
+    adapter.setP2PProvider({ fetch, listPeerIds: () => ['peer-a'], aggregateRouting: true });
 
     worker.emit({
       type: 'p2pFetch',
@@ -240,10 +263,47 @@ describe('WorkerAdapter external P2P bridge', () => {
       ))).toBe(true);
     });
 
-    expect(fetch).toHaveBeenCalledWith('ab'.repeat(32), 'peer-a', 10);
+    expect(fetch).toHaveBeenCalledWith('ab'.repeat(32), 'peer-a', 10, expect.any(AbortSignal));
     const response = worker.posted.find(({ message }) => message.type === 'p2pFetchResult');
-    expect(Array.from(response?.message.data as Uint8Array)).toEqual([1, 2, 3]);
-    expect(response?.transfer).toHaveLength(1);
+    const returned = response?.message.data as Uint8Array;
+    expect(Array.from(returned)).toEqual([1, 2, 3]);
+    expect(returned.buffer).not.toBe(cachedBytes.buffer);
+    expect(response?.transfer).toEqual([returned.buffer]);
+    adapter.close();
+  });
+
+  test('cancels in-flight P2P fetches on p2pFetchCancel and skips stale results', async () => {
+    const { adapter, worker } = await initializedAdapter();
+    let capturedSignal: AbortSignal | undefined;
+    let resolveFetch!: (value: Uint8Array | null) => void;
+    const fetch = vi.fn((_hash: string, _peer?: string, _htl?: number, signal?: AbortSignal) => {
+      capturedSignal = signal;
+      return new Promise<Uint8Array | null>((resolve) => {
+        resolveFetch = resolve;
+      });
+    });
+    adapter.setP2PProvider({ fetch, aggregateRouting: true });
+
+    worker.emit({
+      type: 'p2pFetch',
+      requestId: 'fetch-cancel-1',
+      hashHex: 'ef'.repeat(32),
+      htl: 4,
+    });
+    await vi.waitFor(() => {
+      expect(capturedSignal).toBeDefined();
+    });
+    expect(capturedSignal?.aborted).toBe(false);
+
+    worker.emit({ type: 'p2pFetchCancel', requestId: 'fetch-cancel-1' });
+    expect(capturedSignal?.aborted).toBe(true);
+
+    resolveFetch(new Uint8Array([9, 8, 7]));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(worker.posted.some(({ message }) => (
+      message.type === 'p2pFetchResult' && message.requestId === 'fetch-cancel-1'
+    ))).toBe(false);
     adapter.close();
   });
 

@@ -81,6 +81,17 @@ describe('persisted network settings on a public host', () => {
     });
   });
 
+  test('resolves explicit empty test relay to [] in test mode instead of public defaults', async () => {
+    vi.stubEnv('VITE_TEST_MODE', 'true');
+    vi.stubEnv('VITE_TEST_RELAY', '');
+    vi.stubGlobal('window', {
+      location: { protocol: 'http:', hostname: 'localhost', origin: 'http://localhost:5173', search: '' },
+      __testRelayUrl: '',
+    });
+    const { DEFAULT_NETWORK_SETTINGS } = await import('../src/stores/settingsDefaults');
+    expect(DEFAULT_NETWORK_SETTINGS.relays).toEqual([]);
+  });
+
   test('reports a failed read instead of treating it as an absent network row', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     persistence.get.mockImplementation(async key => {

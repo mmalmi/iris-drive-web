@@ -41,8 +41,9 @@ export type ExtendedWorkerRequest = WorkerRequest | (Record<string, unknown> & {
   id?: string;
 });
 export interface WorkerP2PProvider {
-  fetch(hashHex: string, peerId?: string, htl?: number): Promise<Uint8Array | null>;
-  listPeerIds(): string[] | Promise<string[]>;
+  fetch(hashHex: string, peerId?: string, htl?: number, signal?: AbortSignal): Promise<Uint8Array | null>;
+  listPeerIds?: () => string[] | Promise<string[]>;
+  aggregateRouting?: boolean;
 }
 
 // Worker constructor type - can be a URL object, URL string, or a Worker constructor from Vite
@@ -105,6 +106,7 @@ export class WorkerAdapterCore {
 
   // FIPS-backed P2P provider owned by the main thread.
   protected p2pProvider: WorkerP2PProvider | null = null;
+  protected activeP2PFetches = new Map<string, AbortController>();
   protected nostrSource: RuntimeSource | null = null;
   protected sourceBridge: (() => void) | null = null;
   private sourceRevision = 0;
@@ -179,6 +181,7 @@ export class WorkerAdapterCore {
 
   protected cleanupRecovery(): void {
     this.closed = true;
+    this.cancelAllP2PFetches(new Error('Worker closed'));
     this.clearInitTimeout();
     this.initRequestId = null;
     if (this.restartTimer) {
@@ -226,11 +229,14 @@ export class WorkerAdapterCore {
       }, this.INIT_TIMEOUT_MS);
 
       // Send init message
+      const p2pState = this.getP2PProviderState();
       this.worker.postMessage({
         type: 'init',
         id: initId,
         config: this.config,
-        p2pProviderEnabled: this.p2pProvider !== null,
+        p2pProviderEnabled: p2pState.enabled,
+        p2pPeerListSupported: p2pState.peerListSupported,
+        p2pAggregateRouting: p2pState.aggregateRouting,
       } as ExtendedWorkerRequest);
     } catch (error) {
       console.error('[WorkerAdapter] Failed to start worker:', error);
@@ -386,6 +392,9 @@ export class WorkerAdapterCore {
         case 'p2pFetch':
           void this.handleP2PFetch(msg.requestId, msg.hashHex, msg.htl, msg.peerId);
           break;
+        case 'p2pFetchCancel':
+          this.cancelP2PFetch(msg.requestId);
+          break;
         case 'p2pPeerList':
           void this.handleP2PPeerList(msg.requestId);
           break;
@@ -446,6 +455,7 @@ export class WorkerAdapterCore {
     if (this.closed) return;
     if (this.restartTimer) return;
     this.recovering = true;
+    this.cancelAllP2PFetches(new Error('Worker crashed'));
     this.clearInitTimeout();
     this.initRequestId = null;
     this.stopHeartbeat();
@@ -490,12 +500,29 @@ export class WorkerAdapterCore {
     }
   }
 
+  private getP2PProviderState(): {
+    enabled: boolean;
+    peerListSupported: boolean;
+    aggregateRouting: boolean;
+  } {
+    const provider = this.p2pProvider;
+    const enabled = provider !== null;
+    const peerListSupported = provider?.listPeerIds !== undefined;
+    const aggregateRouting = provider
+      ? (provider.aggregateRouting === true || provider.listPeerIds === undefined)
+      : false;
+    return { enabled, peerListSupported, aggregateRouting };
+  }
+
   setP2PProvider(provider: WorkerP2PProvider | null): void {
     this.p2pProvider = provider;
+    const p2pState = this.getP2PProviderState();
     this.postMessage({
       type: 'setP2PProviderState',
       id: generateRequestId(),
-      enabled: provider !== null,
+      enabled: p2pState.enabled,
+      peerListSupported: p2pState.peerListSupported,
+      aggregateRouting: p2pState.aggregateRouting,
     } as ExtendedWorkerRequest);
   }
 
@@ -531,33 +558,62 @@ export class WorkerAdapterCore {
     htl?: number,
     peerId?: string,
   ): Promise<void> {
+    const worker = this.worker;
+    if (!worker) return;
+    const controller = new AbortController();
+    this.activeP2PFetches.set(requestId, controller);
     try {
       if (!this.p2pProvider) throw new Error('No P2P blob route configured');
-      const data = await this.p2pProvider.fetch(hashHex, peerId, htl);
-      const message = {
+      const data = await this.p2pProvider.fetch(hashHex, peerId, htl, controller.signal);
+      if (controller.signal.aborted || this.worker !== worker) return;
+      if (data !== null) {
+        // Slice before transferring so shared buffers (e.g. P2PBlobRouter LRU cache) are never detached.
+        const transferableData = data.slice();
+        worker.postMessage({
+          type: 'p2pFetchResult',
+          id: generateRequestId(),
+          requestId,
+          data: transferableData,
+        } as ExtendedWorkerRequest, [transferableData.buffer]);
+        return;
+      }
+      worker.postMessage({
         type: 'p2pFetchResult',
         id: generateRequestId(),
         requestId,
-        data: data ?? undefined,
-      } as ExtendedWorkerRequest;
-      if (data) {
-        this.worker?.postMessage(message, [data.buffer]);
-      } else {
-        this.worker?.postMessage(message);
-      }
+      } as ExtendedWorkerRequest);
     } catch (error) {
-      this.worker?.postMessage({
+      if (controller.signal.aborted || this.worker !== worker) return;
+      worker.postMessage({
         type: 'p2pFetchResult',
         id: generateRequestId(),
         requestId,
         error: getErrorMessage(error),
       } as ExtendedWorkerRequest);
+    } finally {
+      if (this.activeP2PFetches.get(requestId) === controller) {
+        this.activeP2PFetches.delete(requestId);
+      }
     }
+  }
+
+  private cancelP2PFetch(requestId: string): void {
+    const controller = this.activeP2PFetches.get(requestId);
+    if (!controller) return;
+    this.activeP2PFetches.delete(requestId);
+    controller.abort(new Error('P2P blob request was cancelled'));
+  }
+
+  private cancelAllP2PFetches(reason: Error): void {
+    for (const controller of this.activeP2PFetches.values()) {
+      controller.abort(reason);
+    }
+    this.activeP2PFetches.clear();
   }
 
   private async handleP2PPeerList(requestId: string): Promise<void> {
     try {
-      const peerIds = await Promise.resolve(this.p2pProvider?.listPeerIds() ?? []);
+      const peerIds = await Promise.resolve(this.p2pProvider?.listPeerIds?.() ?? []);
       this.worker?.postMessage({
         type: 'p2pPeerListResult',
         id: generateRequestId(),

@@ -69,10 +69,16 @@ export interface NetworkSettings {
   negentropyEnabled: boolean;
 }
 
+function resolveDefaultNetworkRelays(): string[] {
+  if (isTestMode && effectiveTestRelay !== undefined) {
+    const trimmed = effectiveTestRelay.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  return DEFAULT_PUBLIC_RELAYS;
+}
+
 export const DEFAULT_NETWORK_SETTINGS: NetworkSettings = {
-  relays: isTestMode && effectiveTestRelay
-    ? [effectiveTestRelay]
-    : DEFAULT_PUBLIC_RELAYS,
+  relays: resolveDefaultNetworkRelays(),
   blossomServers: isTestMode
     ? []
     : [

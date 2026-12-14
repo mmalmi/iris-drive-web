@@ -10,6 +10,7 @@
   import { getNativeDaemonRelayUrl } from '../nostr/client';
   import {
     HEADER_CONNECTIVITY_WARNING_STARTUP_GRACE_MS,
+    resolveConnectivityIndicatorDisplay,
     shouldShowHeaderConnectivityIndicator,
   } from '../lib/headerConnectivity';
 
@@ -30,6 +31,7 @@
 
   let displayRelays = $derived.by(() => {
     if (connectedRelays > 0) return connectedRelays;
+    if (peerCount > 0) return 0;
     if (transportRelayCount > 0) return transportRelayCount;
     return configuredRelayCount;
   });
@@ -59,42 +61,25 @@
   });
 
   // Color logic: red = offline/none, yellow = relays only/connecting, green = peers, blue = follows peers
-  let color = $derived.by(() => {
-    if (!isOnline) return '#f85149'; // red when offline
-    if (connectedRelays === 0) return configuredRelayCount > 0 ? '#d29922' : '#f85149'; // yellow if connecting
-    if (peerCount === 0) return '#d29922'; // yellow
-    if (followsPeers > 0) return '#58a6ff'; // blue - connected to follows
-    return '#3fb950'; // green - connected to other peers
-  });
-
-  let title = $derived.by(() => {
+  let display = $derived.by(() => {
     const connectedTransportRelays = transportRelays.filter(
       (relay: { status: string; url: string }) => relay.status === 'connected'
     );
     const primaryTransport = connectedTransportRelays[0]?.url ?? transportRelays[0]?.url ?? null;
     const isDaemonTransport = primaryTransport === nativeDaemonRelayUrl;
-
-    if (!isOnline) return 'Offline';
-    if (connectedRelays === 0) {
-      if (primaryTransport) {
-        return isDaemonTransport
-          ? `Connecting via embedded daemon relay (${primaryTransport})`
-          : `Connecting to ${primaryTransport}`;
-      }
-      return configuredRelayCount > 0
-        ? `Connecting to ${configuredRelayCount} configured relay${configuredRelayCount !== 1 ? 's' : ''}`
-        : 'No relays configured';
-    }
-    if (peerCount === 0) {
-      return isDaemonTransport && primaryTransport
-        ? `Embedded daemon relay connected (${primaryTransport}), no peers`
-        : `${connectedRelays} relay${connectedRelays !== 1 ? 's' : ''}, no peers`;
-    }
-    if (followsPeers > 0) {
-      return `${followsPeers} follow${followsPeers !== 1 ? 's' : ''}, ${peerCount - followsPeers} other, ${connectedRelays} relay${connectedRelays !== 1 ? 's' : ''}`;
-    }
-    return `${peerCount} peer${peerCount !== 1 ? 's' : ''}, ${connectedRelays} relay${connectedRelays !== 1 ? 's' : ''}`;
+    return resolveConnectivityIndicatorDisplay({
+      isOnline,
+      connectedRelays,
+      configuredRelayCount,
+      peerCount,
+      followsPeers,
+      primaryTransport,
+      isDaemonTransport,
+    });
   });
+
+  let color = $derived(display.color);
+  let title = $derived(display.title);
 
   // Total connections = relays + peers (show configured relays while connecting)
   let totalConnections = $derived(displayRelays + peerCount);
