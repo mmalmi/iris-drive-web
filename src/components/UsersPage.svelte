@@ -46,6 +46,7 @@
     current?: boolean;
     default?: boolean;
     removable?: boolean;
+    removeConfirmMessage?: string;
   }
 
   interface Props {
@@ -278,6 +279,7 @@
       avatarKey: account.pubkey,
       current: isActive,
       removable: accounts.length > 1 && !isActive,
+      removeConfirmMessage: 'Remove this saved profile from this device? Make sure you have backed up your recovery phrase or secret key first.',
     };
   }
 
@@ -458,6 +460,7 @@
       <AccountSwitcher
         accounts={accountOptions}
         showAddForm={false}
+        confirmRemove={true}
         onSelect={selectAccount}
         onRemove={removeAccount}
       />

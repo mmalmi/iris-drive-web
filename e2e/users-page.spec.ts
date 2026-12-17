@@ -51,6 +51,27 @@ test.describe('the Users page', () => {
     await expect(page).not.toHaveURL(/users/);
   });
 
+  test('requires inline confirmation before removing a saved profile on the Users page', async ({ page }) => {
+    const rows = page.getByTestId('account-item');
+    await expect(rows).toHaveCount(2);
+    const saved = rows.filter({ hasText: 'Verdant Field' });
+
+    await saved.getByTestId('remove-account').click();
+    await expect(saved.getByTestId('confirm-remove-account')).toBeVisible();
+    await expect(page.getByText(/Remove this saved profile from this device/i)).toBeVisible();
+    await expect(rows).toHaveCount(2);
+
+    await saved.getByTestId('cancel-remove-account').click();
+    await expect(saved.getByTestId('confirm-remove-account')).toHaveCount(0);
+    await expect(rows).toHaveCount(2);
+
+    await saved.getByTestId('remove-account').click();
+    await saved.getByTestId('confirm-remove-account').click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText('Electric Fountain');
+    expect(await page.evaluate(() => localStorage.getItem('hashtree:activeAccount'))).toBe(accounts[0].pubkey);
+  });
+
   test('settings lists active and saved profiles and removes only the selected saved profile', async ({ page }) => {
     await page.goto('/#/settings/account');
     const profiles = page.getByLabel('Profiles on this device');
