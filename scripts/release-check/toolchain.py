@@ -10,8 +10,8 @@ import urllib.request
 
 ROOT = pathlib.Path(os.environ['RUNNER_TEMP']) / 'drive-tools'
 OUT = pathlib.Path('work/release-check/evidence')
-IMAGE = 'docker.io/library/node@sha256:40168539433ce47c04c4106f8ca42aee6f493cff42c08dede9e1f2ca0398b05b'
-NODE_SHA = 'd931c649850ffa7155b8ceffb400dc916ef325866e509cc52ae36e33e8fbb9a9'
+IMAGE = 'docker.io/library/node@sha256:e8b483b9045d45bb0d95136eadc43a0f95624b822ca3715df55ad0dfaf300707'
+NODE_SHA = '6ed25b3b5f44fc7cc4802bd4e71535b0a55a0b693f4d60c7f134b0ee06042a33'
 PNPM_SHA = 'a1cdd7b468386a9d78a081da05d6049d7e598db62a299db92df21a7062a4b183'
 
 def digest(path):
@@ -46,7 +46,7 @@ record = {
     'freeBytes': shutil.disk_usage('.').free,
     'limits': {'cpus': 2, 'memoryBytes': 3 * 1024**3, 'swapBytes': 0},
 }
-assert record['node'] == 'v26.13.1' and record['pnpm'] == '10.23.0'
+assert record['node'] == 'v26.15.1' and record['pnpm'] == '10.23.0'
 (OUT / 'toolchain.json').write_text(json.dumps(record, indent=2) + '\n')
 (OUT / 'system-packages.txt').write_bytes(subprocess.check_output(['dpkg-query', '-W']))
 
