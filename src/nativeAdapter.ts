@@ -7,6 +7,7 @@ import {
   type CID,
   type WorkerBlossomBandwidthStats,
   type WorkerBlossomServerConfig,
+  type WorkerBlossomServerStatus,
   type WorkerBlossomUploadProgress,
   type WorkerDirEntry,
   type WorkerNostrFilter,
@@ -50,15 +51,24 @@ export class NativeBackendAdapter implements BackendAdapter {
   private identity: WorkerInitIdentity;
   private relays: string[];
   private blossomServers: WorkerBlossomServerConfig[];
+  private discoverOwnBlossomServers: boolean;
+  private ownBlossomServers: string[] = [];
   private globalEventCallback: ((event: WorkerSignedEvent) => void) | null = null;
   private blossomProgressCallback: ((progress: WorkerBlossomUploadProgress) => void) | null = null;
   private blossomBandwidthCallback: ((stats: WorkerBlossomBandwidthStats) => void) | null = null;
+  private ownBlossomServersCallbacks = new Set<(servers: string[]) => void>();
+  private blossomReadErrorCallbacks = new Set<(server: string, error: string) => void>();
+  private blossomUploadErrorCallbacks = new Set<(hash: string, error: string) => void>();
   private blossomPushProgressCallback:
     | ((treeName: string, current: number, total: number) => void)
     | null = null;
-  private blossomPushCompleteCallback:
-    | ((treeName: string, pushed: number, skipped: number, failed: number) => void)
-    | null = null;
+  private blossomPushCompleteCallbacks = new Set<(
+    treeName: string,
+    pushed: number,
+    skipped: number,
+    failed: number,
+    servers?: WorkerBlossomServerStatus[],
+  ) => void>();
   private socialGraphVersionCallback: ((version: number) => void) | null = null;
   private readonly subscriptions = new Map<string, SubscriptionRecord>();
   private readonly followsSubscriptions = new Map<string, FollowsSubscription>();
@@ -72,6 +82,7 @@ export class NativeBackendAdapter implements BackendAdapter {
     this.identity = { pubkey: config.pubkey, nsec: config.nsec };
     this.relays = Array.isArray(config.relays) ? [...config.relays] : [];
     this.blossomServers = Array.isArray(config.blossomServers) ? [...config.blossomServers] : [];
+    this.discoverOwnBlossomServers = config.discoverOwnBlossomServers !== false;
     this.socialGraph = new NativeSocialGraph(config.pubkey, this.runtime, (version) => {
       this.socialGraphVersionCallback?.(version);
     });
@@ -90,14 +101,37 @@ export class NativeBackendAdapter implements BackendAdapter {
     callback(this.blossomBandwidth);
   }
 
+  onOwnBlossomServers(callback: (servers: string[]) => void): () => void {
+    this.ownBlossomServersCallbacks.add(callback);
+    callback([...this.ownBlossomServers]);
+    return () => this.ownBlossomServersCallbacks.delete(callback);
+  }
+
+  onBlossomReadError(callback: (server: string, error: string) => void): () => void {
+    this.blossomReadErrorCallbacks.add(callback);
+    return () => this.blossomReadErrorCallbacks.delete(callback);
+  }
+
+  onBlossomUploadError(callback: (hash: string, error: string) => void): () => void {
+    this.blossomUploadErrorCallbacks.add(callback);
+    return () => this.blossomUploadErrorCallbacks.delete(callback);
+  }
+
   onBlossomPushProgress(callback: (treeName: string, current: number, total: number) => void): void {
     this.blossomPushProgressCallback = callback;
   }
 
   onBlossomPushComplete(
-    callback: (treeName: string, pushed: number, skipped: number, failed: number) => void
-  ): void {
-    this.blossomPushCompleteCallback = callback;
+    callback: (
+      treeName: string,
+      pushed: number,
+      skipped: number,
+      failed: number,
+      servers?: WorkerBlossomServerStatus[],
+    ) => void,
+  ): () => void {
+    this.blossomPushCompleteCallbacks.add(callback);
+    return () => this.blossomPushCompleteCallbacks.delete(callback);
   }
 
   onTreeRootUpdate(_callback: NativeTreeRootUpdateCallback): () => void {
@@ -164,6 +198,14 @@ export class NativeBackendAdapter implements BackendAdapter {
           this.updateBlossomServerBytes(entry.server, entry.bytes ?? 0, 0);
         } else if (entry.operation === 'get' && entry.success) {
           this.updateBlossomServerBytes(entry.server, 0, entry.bytes ?? 0);
+        } else if (entry.operation === 'get' && !entry.success && entry.error && entry.error !== '404') {
+          for (const cb of this.blossomReadErrorCallbacks) {
+            cb(entry.server, entry.error);
+          }
+        } else if (entry.operation === 'put' && !entry.success && entry.error) {
+          for (const cb of this.blossomUploadErrorCallbacks) {
+            cb(entry.hash, `${entry.server}: ${entry.error}`);
+          }
         }
       },
     });
@@ -172,15 +214,33 @@ export class NativeBackendAdapter implements BackendAdapter {
   async pushToBlossom(
     cidHash: Uint8Array,
     cidKey?: Uint8Array,
-    treeName?: string
-  ): Promise<{ pushed: number; skipped: number; failed: number; errors?: string[] }> {
+    treeName?: string,
+  ): Promise<{
+    pushed: number;
+    skipped: number;
+    failed: number;
+    servers?: WorkerBlossomServerStatus[];
+    errors?: string[];
+  }> {
     const { getTree } = await import('./store');
     const tree = getTree();
     const target = cid(cidHash, cidKey);
     const name = treeName ?? 'tree';
+    const perServer = new Map<string, WorkerBlossomServerStatus>(
+      this.blossomServers
+        .filter((server) => server.write)
+        .map((server) => [normalizeServerUrl(server.url), { url: server.url, uploaded: 0, failed: 0, skipped: 0 }]),
+    );
     const uploadStore = this.createBlossomStore((serverUrl, status) => {
+      const normalized = normalizeServerUrl(serverUrl);
+      let serverStatus = perServer.get(normalized);
+      if (!serverStatus) {
+        serverStatus = { url: serverUrl, uploaded: 0, failed: 0, skipped: 0 };
+        perServer.set(normalized, serverStatus);
+      }
+      serverStatus[status] += 1;
       if (!this.blossomSession) return;
-      const server = this.blossomSession.servers.find((entry) => normalizeServerUrl(entry.url) === normalizeServerUrl(serverUrl));
+      const server = this.blossomSession.servers.find((entry) => normalizeServerUrl(entry.url) === normalized);
       if (!server) return;
       server[status] += 1;
       this.blossomProgressCallback?.(this.blossomSession);
@@ -197,11 +257,15 @@ export class NativeBackendAdapter implements BackendAdapter {
       },
     });
 
-    this.blossomPushCompleteCallback?.(name, result.pushed, result.skipped, result.failed);
+    const servers = Array.from(perServer.values());
+    for (const cb of this.blossomPushCompleteCallbacks) {
+      cb(name, result.pushed, result.skipped, result.failed, servers);
+    }
     return {
       pushed: result.pushed,
       skipped: result.skipped,
       failed: result.failed,
+      servers,
       errors: result.errors.length > 0 ? result.errors.map((error) => error.error.message) : undefined,
     };
   }
@@ -395,8 +459,14 @@ export class NativeBackendAdapter implements BackendAdapter {
 
   async blockPeer(_pubkey: string): Promise<void> {}
 
-  async setBlossomServers(servers: WorkerBlossomServerConfig[]): Promise<void> {
+  async setBlossomServers(
+    servers: WorkerBlossomServerConfig[],
+    options?: { discoverOwnServers?: boolean },
+  ): Promise<void> {
     this.blossomServers = [...servers];
+    if (options?.discoverOwnServers !== undefined) {
+      this.discoverOwnBlossomServers = options.discoverOwnServers;
+    }
   }
 
   async setStorageMaxBytes(): Promise<void> {}
@@ -509,6 +579,10 @@ export class NativeBackendAdapter implements BackendAdapter {
 
   async setIdentity(pubkey: string, nsec?: string): Promise<void> {
     this.identity = { pubkey, nsec };
+    this.ownBlossomServers = [];
+    for (const cb of this.ownBlossomServersCallbacks) {
+      cb([]);
+    }
     await this.socialGraph.setRoot(pubkey);
   }
 
@@ -526,8 +600,11 @@ export class NativeBackendAdapter implements BackendAdapter {
     this.globalEventCallback = null;
     this.blossomProgressCallback = null;
     this.blossomBandwidthCallback = null;
+    this.ownBlossomServersCallbacks.clear();
+    this.blossomReadErrorCallbacks.clear();
+    this.blossomUploadErrorCallbacks.clear();
     this.blossomPushProgressCallback = null;
-    this.blossomPushCompleteCallback = null;
+    this.blossomPushCompleteCallbacks.clear();
     this.socialGraphVersionCallback = null;
   }
 }

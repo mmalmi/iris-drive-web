@@ -6,7 +6,23 @@
    */
   import FileServerActivity from './FileServerActivity.svelte';
   import { appStore, formatBytes } from '../../store';
-  import { DEFAULT_NETWORK_SETTINGS, settingsStore, type BlossomServerConfig } from '../../stores/settings';
+  import {
+    DEFAULT_NETWORK_SETTINGS,
+    isTestMode,
+    settingsStore,
+    type BlossomServerConfig,
+  } from '../../stores/settings';
+  import {
+    formatBlossomFailureSummary,
+    formatBlossomHostLabel,
+    getBlossomServerHealth,
+    getPublishableWriteBlossomUrls,
+    normalizeBlossomServerUrl,
+    partitionDiscoveredBlossomServers,
+    type BlossomServerUsage,
+  } from '@iris/svelte-ui/blossomServersSettings';
+  import { buildBlossomUsageMap } from '../../lib/blossomDiagnostics';
+  import { publishWriteBlossomServers, removeDiscoveredBlossomServer } from '../../lib/blossomList';
   import {
     addFolder,
     addServer,
@@ -39,12 +55,19 @@
 
   let view = $derived($backups);
   let configuredServers = $derived($settingsStore.network.blossomServers);
+  let discoverOwnServers = $derived($settingsStore.network.discoverOwnBlossomServers !== false);
+  let ownBlossomServers = $derived($appStore.ownBlossomServers);
   let places = $derived(backupPlaces(configuredServers, view.records));
   let serverBackups = $derived(new Map(places.filter((place) => place.url).map((place) => [place.url, place])));
   let folderBackups = $derived(places.filter((place) => place.kind === 'folder'));
-  let usageByUrl = $derived(new Map($appStore.blossomBandwidth.servers.map((server) => [settingsUrl(server.url), server])));
+  let usageByUrl = $derived(
+    buildBlossomUsageMap($appStore.blossomBandwidth.servers, $appStore.blossomServerDiagnostics),
+  );
   let editingServers = $state(false);
   let saveNewServer = $state(false);
+  let publishingServerList = $state(false);
+  let removingDiscoveredUrl = $state<string | null>(null);
+  let publishStatus = $state<{ ok: boolean; message: string } | null>(null);
   let serverConfigs = $derived.by(() => {
     const byUrl = new Map<string, BlossomServerConfig>();
     for (const server of configuredServers) {
@@ -55,6 +78,15 @@
     }
     return [...byUrl.values()];
   });
+  let discoveredPartition = $derived(
+    partitionDiscoveredBlossomServers(serverConfigs, ownBlossomServers, {
+      allowLoopbackHttp: isTestMode,
+    }),
+  );
+  let publishableUrls = $derived(
+    getPublishableWriteBlossomUrls(serverConfigs, { allowLoopbackHttp: isTestMode }),
+  );
+  let canPublishServerList = $derived(Boolean($nostrStore.isLoggedIn && $nostrStore.pubkey));
   let shownServers = $derived(editingServers ? serverConfigs : serverConfigs.filter((server) => serverBackups.has(server.url)));
   let now = $state(Date.now());
   let draft = $state('');
@@ -74,8 +106,90 @@
     return () => clearInterval(tick);
   });
 
+  $effect(() => {
+    void $nostrStore.pubkey;
+    publishStatus = null;
+  });
+
   function settingsUrl(url: string): string {
     return normalizeServerUrl(url) ?? url;
+  }
+
+  function lookupUsage(url: string): BlossomServerUsage | undefined {
+    const norm = normalizeBlossomServerUrl(url) ?? settingsUrl(url);
+    return usageByUrl.get(norm);
+  }
+
+  function isMatchedInProfile(url: string): boolean {
+    const norm = normalizeBlossomServerUrl(url) ?? settingsUrl(url);
+    return discoveredPartition.matchedConfiguredUrls.has(norm);
+  }
+
+  function usageSummary(usage: BlossomServerUsage | undefined): string {
+    if (!usage) return '';
+    const sent = usage.bytesSent ?? 0;
+    const recv = usage.bytesReceived ?? 0;
+    if (sent <= 0 && recv <= 0) return '';
+    return `↑ ${formatBytes(sent)} · ↓ ${formatBytes(recv)}`;
+  }
+
+  function setDiscoverOwnServers(enabled: boolean): void {
+    settingsStore.setNetworkSettings({ discoverOwnBlossomServers: enabled });
+  }
+
+  async function handlePublishServerList(): Promise<void> {
+    const pubkey = $nostrStore.pubkey;
+    if (!pubkey || publishingServerList || publishableUrls.length === 0) return;
+    publishingServerList = true;
+    publishStatus = null;
+    try {
+      const result = await publishWriteBlossomServers({
+        pubkey,
+        writeUrls: publishableUrls,
+        cachedOwnServers: ownBlossomServers,
+        allowLoopbackHttp: isTestMode,
+      });
+      const count = result.servers.length;
+      const kept = result.preservedExistingCount ?? 0;
+      const suffix = kept > 0 ? ` (kept ${kept} existing)` : '';
+      publishStatus = {
+        ok: true,
+        message: `Published ${count} file ${count === 1 ? 'server' : 'servers'} to your profile${suffix}.`,
+      };
+    } catch (err) {
+      publishStatus = {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed to publish file server list.',
+      };
+    } finally {
+      publishingServerList = false;
+    }
+  }
+
+  async function handleRemoveDiscovered(url: string): Promise<void> {
+    const pubkey = $nostrStore.pubkey;
+    if (!pubkey || removingDiscoveredUrl) return;
+    removingDiscoveredUrl = url;
+    publishStatus = null;
+    try {
+      await removeDiscoveredBlossomServer({
+        pubkey,
+        urlToRemove: url,
+        cachedOwnServers: ownBlossomServers,
+        allowLoopbackHttp: isTestMode,
+      });
+      publishStatus = {
+        ok: true,
+        message: `Removed ${formatBlossomHostLabel(url)} from your profile's file server list.`,
+      };
+    } catch (err) {
+      publishStatus = {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed to update your profile file server list.',
+      };
+    } finally {
+      removingDiscoveredUrl = null;
+    }
   }
 
   function add(event: SubmitEvent): void {
@@ -162,20 +276,26 @@
 
     <ul class="list-none divide-y divide-surface-3 rounded bg-surface-2" aria-label="Backups">
       {#if editingServers && deviceServer}
-        {@const usage = usageByUrl.get(deviceServer.url)}
+        {@const usage = lookupUsage(deviceServer.url)}
+        {@const failureText = formatBlossomFailureSummary(usage)}
         <li class="flex items-start gap-3 p-3" aria-label={serverName(deviceServer.url)}>
           <span class="i-lucide-server mt-0.5 shrink-0 text-lg text-text-3"></span>
           <div class="min-w-0 flex-1">
             <div class="truncate text-sm font-medium text-text-1">{serverName(deviceServer.url)}</div>
             <div class="text-xs text-text-3">File server in the Iris app on this device</div>
             <div class="text-xs text-text-3">↑ {formatBytes(usage?.bytesSent ?? 0)} · ↓ {formatBytes(usage?.bytesReceived ?? 0)}</div>
+            {#if failureText}
+              <div class="mt-0.5 text-xs text-danger" role="status" data-testid="settings-blossom-server-error">{failureText}</div>
+            {/if}
           </div>
         </li>
       {/if}
       {#each shownServers as server (server.url)}
         {@const place = serverBackups.get(server.url)}
         {@const name = serverName(server.url)}
-        {@const usage = usageByUrl.get(server.url)}
+        {@const usage = lookupUsage(server.url)}
+        {@const failureText = formatBlossomFailureSummary(usage)}
+        {@const inProfile = isMatchedInProfile(server.url)}
         {@const lastServer = !!place && serverBackups.size === 1 && runsHere}
         <li class="p-3" data-testid={place ? 'backup-place' : undefined} aria-label={name}>
           <div class="flex items-start gap-3">
@@ -184,12 +304,22 @@
               <div class="flex flex-wrap items-baseline gap-x-2">
                 <span class="min-w-0 truncate text-sm font-medium text-text-1">{name}</span>
                 <span class="text-xs text-text-3">File server</span>
+                {#if inProfile}
+                  <span
+                    class="rounded-full bg-accent/15 px-1.5 py-0.5 text-[11px] font-medium text-accent"
+                    data-testid="settings-blossom-nostr-badge"
+                    title="Listed in your profile's public file server list"
+                  >Profile</span>
+                {/if}
               </div>
               {#if place}
                 {@render backupDetails(place)}
               {/if}
               {#if editingServers}
                 <div class="text-xs text-text-3">↑ {formatBytes(usage?.bytesSent ?? 0)} · ↓ {formatBytes(usage?.bytesReceived ?? 0)}</div>
+              {/if}
+              {#if failureText}
+                <div class="mt-0.5 text-xs text-danger" role="status" data-testid="settings-blossom-server-error">{failureText}</div>
               {/if}
             </div>
           </div>
@@ -280,6 +410,122 @@
         Back up to a folder on this computer
       </button>
     {/if}
+    {#if editingServers || discoveredPartition.uniqueDiscovered.length > 0}
+      <div class="mt-3 rounded bg-surface-2 p-3 space-y-2.5" data-testid="settings-blossom-discovered-section">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5">
+            <span class="text-xs font-medium uppercase tracking-wide text-text-3">Discovered from your profile</span>
+            {#if discoveredPartition.uniqueDiscovered.length > 0}
+              <span
+                class="rounded-full bg-surface-3 px-1.5 py-0.5 text-[11px] font-medium text-text-2"
+                data-testid="settings-blossom-discovered-count"
+              >
+                {discoveredPartition.uniqueDiscovered.length}
+              </span>
+            {/if}
+          </div>
+          <label class="flex cursor-pointer select-none items-center gap-1.5 text-xs text-text-2">
+            <input
+              type="checkbox"
+              class="accent-accent"
+              data-testid="settings-blossom-discover-toggle"
+              checked={discoverOwnServers}
+              onchange={(event) => setDiscoverOwnServers(event.currentTarget.checked)}
+            />
+            <span>Use for writes</span>
+          </label>
+        </div>
+
+        {#if discoveredPartition.uniqueDiscovered.length > 0}
+          <ul
+            class="list-none divide-y divide-surface-3 -mx-3 border-t border-surface-3"
+            class:opacity-60={!discoverOwnServers}
+            aria-label="Discovered file servers"
+          >
+            {#each discoveredPartition.uniqueDiscovered as url (url)}
+              {@const usage = lookupUsage(url)}
+              {@const health = discoverOwnServers ? getBlossomServerHealth(usage) : 'idle'}
+              {@const failureText = formatBlossomFailureSummary(usage)}
+              {@const bytesText = usageSummary(usage)}
+              <li
+                class="flex items-start gap-2.5 px-3 py-2.5"
+                data-testid="settings-blossom-discovered-row"
+                data-server-url={url}
+                aria-label={formatBlossomHostLabel(url)}
+              >
+                <span
+                  class="mt-1.5 h-2 w-2 shrink-0 rounded-full {health === 'ok' ? 'bg-success' : health === 'error' ? 'bg-danger' : 'bg-text-3/50'}"
+                  aria-hidden="true"
+                ></span>
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-baseline gap-x-2">
+                    <span class="min-w-0 truncate text-sm font-medium text-text-1" title={url}>{formatBlossomHostLabel(url)}</span>
+                    <span class="text-xs text-text-3">Discovered</span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-x-2 text-xs text-text-3">
+                    <span>{discoverOwnServers ? 'Read · Write' : 'Paused'}</span>
+                    {#if bytesText}
+                      <span class="font-mono">{bytesText}</span>
+                    {/if}
+                  </div>
+                  {#if failureText}
+                    <p class="mt-0.5 text-xs text-danger" role="status" data-testid="settings-blossom-server-error">{failureText}</p>
+                  {/if}
+                </div>
+                {#if canPublishServerList}
+                  <button
+                    type="button"
+                    class="btn-ghost shrink-0 text-xs text-danger"
+                    data-testid="settings-blossom-discovered-remove"
+                    disabled={removingDiscoveredUrl !== null}
+                    aria-label={`Remove ${formatBlossomHostLabel(url)} from your profile file server list`}
+                    title="Remove from your profile's published file server list"
+                    onclick={() => void handleRemoveDiscovered(url)}
+                  >
+                    {removingDiscoveredUrl === url ? 'Removing…' : 'Remove'}
+                  </button>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <p class="text-xs text-text-3" data-testid="settings-blossom-discovered-empty">
+            {#if !discoverOwnServers}
+              Automatic discovery from your profile is off. Uploads use only the servers listed above.
+            {:else if discoveredPartition.matchedConfiguredUrls.size > 0}
+              All file servers from your profile are already listed above.
+            {:else}
+              No extra file servers found on your profile yet.
+            {/if}
+          </p>
+        {/if}
+
+        {#if editingServers && canPublishServerList}
+          <div class="flex flex-wrap items-center gap-2 border-t border-surface-3 pt-2.5">
+            <button
+              type="button"
+              class="btn-ghost text-xs"
+              data-testid="publish-blossom-list-button"
+              disabled={publishingServerList || publishableUrls.length === 0}
+              title="Publish your public HTTPS write servers to your profile, preserving existing servers"
+              onclick={() => void handlePublishServerList()}
+            >
+              {publishingServerList ? 'Publishing…' : 'Publish write servers to profile'}
+            </button>
+          </div>
+        {/if}
+        {#if publishStatus}
+          <p
+            class="text-xs {publishStatus.ok ? 'text-success' : 'text-danger'}"
+            role="status"
+            data-testid="publish-blossom-list-status"
+          >
+            {publishStatus.message}
+          </p>
+        {/if}
+      </div>
+    {/if}
+
     {#if editingServers}
       <button class="btn-ghost mt-2 text-xs text-text-3" onclick={resetServers} disabled={Object.keys(view.live).length > 0}>
         Reset file servers to defaults

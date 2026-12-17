@@ -155,12 +155,25 @@ export class WorkerAdapterNostr extends WorkerAdapterStorage {
    * Update blossom server configuration in the worker.
    * Call this when blossom settings change to sync with the worker.
    */
-  async setBlossomServers(servers: BlossomServerConfig[]): Promise<void> {
+  async setBlossomServers(
+    servers: BlossomServerConfig[],
+    options?: { discoverOwnServers?: boolean },
+  ): Promise<void> {
+    this.config = {
+      ...this.config,
+      blossomServers: [...servers],
+      ...(options?.discoverOwnServers !== undefined
+        ? { discoverOwnBlossomServers: options.discoverOwnServers }
+        : {}),
+    };
     const id = generateRequestId();
     await this.request<{ error?: string }>({
       type: 'setBlossomServers',
       id,
       servers,
+      ...(options?.discoverOwnServers !== undefined
+        ? { discoverOwnServers: options.discoverOwnServers }
+        : {}),
     } as ExtendedWorkerRequest);
   }
 

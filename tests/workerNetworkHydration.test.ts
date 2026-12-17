@@ -11,7 +11,15 @@ vi.mock('../src/workerAdapter', () => ({
   initWorkerAdapter: state.initWorker, getWorkerAdapter: () => null, setWorkerAdapterInstance: vi.fn(),
 }));
 vi.mock('../src/nativeAdapter', () => ({ initNativeBackend: state.initNative }));
-vi.mock('../src/store', () => ({ refreshFipsStats: vi.fn(), setBlossomBandwidth: vi.fn() }));
+vi.mock('../src/store', () => ({
+  refreshFipsStats: vi.fn(),
+  refreshFipsPeersIfChanged: vi.fn(),
+  setBlossomBandwidth: vi.fn(),
+  setOwnBlossomServers: vi.fn(),
+  recordBlossomReadError: vi.fn(),
+  recordBlossomUploadError: vi.fn(),
+  recordBlossomPushComplete: vi.fn(),
+}));
 vi.mock('../src/utils/socialGraph', () => ({ setupVersionCallback: vi.fn() }));
 vi.mock('../src/nostr/client', () => ({ nostr: { setBackend: vi.fn() } }));
 vi.mock('../src/nostr/relays', () => ({ initRelayTracking: vi.fn() }));
@@ -79,7 +87,22 @@ describe('worker networking waits for saved settings', () => {
     }
     expect(state.endpoints).toHaveBeenCalledWith({ relays: saved.relays, blossomServers: [] });
     expect(state.initWorker).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
-      relays: saved.relays, blossomServers: [],
+      relays: saved.relays, blossomServers: [], discoverOwnBlossomServers: true,
+    }));
+  });
+
+  test('passes persisted discoverOwnBlossomServers=false into worker init config', async () => {
+    const saved = {
+      relays: ['wss://relay.example'],
+      blossomServers: [],
+      negentropyEnabled: false,
+      discoverOwnBlossomServers: false,
+    };
+    state.get.mockImplementation(async key => key === 'network' ? { key, value: saved } : undefined);
+    const { initHashtreeBackend } = await import('../src/lib/workerInit');
+    await initHashtreeBackend({ pubkey: '11'.repeat(32) });
+    expect(state.initWorker).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
+      relays: saved.relays, blossomServers: [], discoverOwnBlossomServers: false,
     }));
   });
 

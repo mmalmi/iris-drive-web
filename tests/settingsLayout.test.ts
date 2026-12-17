@@ -80,4 +80,40 @@ describe('shared settings layout', () => {
     expect(relaySettingsSource).toContain('Configured upstream relays');
     expect(relaySettingsSource).not.toContain('Local Transport (');
   });
+
+  it('keeps BackupSettings plain-language while exposing profile server discovery, failure visibility, and publish controls', () => {
+    const backupSettingsSource = read('BackupSettings.svelte');
+    const activitySource = read('FileServerActivity.svelte');
+    for (const testId of [
+      'backup-settings',
+      'backup-place',
+      'backup-status',
+      'backup-detail',
+      'settings-blossom-discovered-section',
+      'settings-blossom-discover-toggle',
+      'settings-blossom-discovered-row',
+      'settings-blossom-discovered-remove',
+      'settings-blossom-server-error',
+      'publish-blossom-list-button',
+      'publish-blossom-list-status',
+    ]) {
+      expect(backupSettingsSource).toContain(testId);
+    }
+
+    // Strip <script> blocks, Svelte expressions, and HTML tags to inspect visible literal copy.
+    const visibleCopy = (source: string) => {
+      let text = source.replace(/<script[\s\S]*?<\/script>/g, '');
+      let prev = '';
+      while (text !== prev) {
+        prev = text;
+        text = text.replace(/\{[^{}]*\}/g, ' ');
+      }
+      return text.replace(/<[^>]+>/g, ' ');
+    };
+    const jargon = [/npub/i, /nsec/i, /nhash/i, /htree/i, /hashtree/i, /relay/i, /blossom/i, /nostr/i, /blob/i];
+    for (const word of jargon) {
+      expect(visibleCopy(backupSettingsSource)).not.toMatch(word);
+      expect(visibleCopy(activitySource)).not.toMatch(word);
+    }
+  });
 });

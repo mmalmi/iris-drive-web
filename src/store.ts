@@ -7,11 +7,27 @@
  * - main thread: UI coordination only
  */
 import { writable, get } from 'svelte/store';
-import { HashTree, LinkType, type WorkerBlossomBandwidthStats } from '@hashtree/core';
+import {
+  HashTree,
+  LinkType,
+  type WorkerBlossomBandwidthStats,
+  type WorkerBlossomServerStatus,
+} from '@hashtree/core';
 import { getWorkerStore } from './stores/workerStore';
 import { closeWorkerAdapter } from './workerAdapter';
 import { getWorkerAdapter } from './lib/workerInit';
 import { transportUsageStore, type RelayBandwidthState } from './stores/transportUsage';
+import { blossomLogStore } from './stores/blossomLog';
+import {
+  applyBlossomPushComplete,
+  applyBlossomReadError,
+  applyBlossomUploadError,
+  cleanBlossomErrorMessage,
+  clearRecoveredBlossomErrors,
+  normalizeBlossomDiagnosticUrl,
+  type BlossomServerDiagnostics,
+  type BlossomServerDiagnosticsMap,
+} from './lib/blossomDiagnostics';
 import {
   advanceMeshBandwidthHistory,
   calculateMeshTotals,
@@ -126,6 +142,7 @@ export interface StorageStats {
 export type PeerInfo = MeshPeerInfo;
 
 export type BlossomBandwidthState = WorkerBlossomBandwidthStats;
+export type { BlossomServerDiagnostics, BlossomServerDiagnosticsMap };
 
 const DEFAULT_BLOSSOM_BANDWIDTH: BlossomBandwidthState = {
   totalBytesSent: 0,
@@ -148,6 +165,12 @@ interface AppState {
   meshDownloadBandwidth: number;
   // Blossom bandwidth stats from backend
   blossomBandwidth: BlossomBandwidthState;
+  // Own BUD-03 (kind 10063) Blossom servers discovered by worker (never persisted to settingsStore)
+  ownBlossomServers: string[];
+  // Per-server upload/read failure diagnostics keyed by normalized server URL
+  blossomServerDiagnostics: BlossomServerDiagnosticsMap;
+  // Most recent optimistic upload error (fallback when no specific server URL is present)
+  blossomLastUploadError: { hash: string; error: string; at: number } | null;
 }
 
 // Create Svelte store for app state
@@ -164,6 +187,9 @@ function createAppStore() {
     meshUploadBandwidth: 0,
     meshDownloadBandwidth: 0,
     blossomBandwidth: DEFAULT_BLOSSOM_BANDWIDTH,
+    ownBlossomServers: [],
+    blossomServerDiagnostics: {},
+    blossomLastUploadError: null,
   });
 
   const updatePeerState = () => {
@@ -216,7 +242,87 @@ function createAppStore() {
     },
 
     setBlossomBandwidth: (blossomBandwidth: BlossomBandwidthState) => {
-      update(state => ({ ...state, blossomBandwidth }));
+      update(state => ({
+        ...state,
+        blossomBandwidth,
+        blossomServerDiagnostics: clearRecoveredBlossomErrors(
+          state.blossomServerDiagnostics,
+          state.blossomBandwidth.servers,
+          blossomBandwidth.servers,
+        ),
+      }));
+    },
+
+    setOwnBlossomServers: (servers: string[]) => {
+      const deduped = Array.from(new Set(servers.map((url) => url.trim()).filter(Boolean)));
+      update(state => ({ ...state, ownBlossomServers: deduped }));
+    },
+
+    recordBlossomReadError: (server: string, error: string) => {
+      const now = Date.now();
+      const normalized = normalizeBlossomDiagnosticUrl(server);
+      const reason = cleanBlossomErrorMessage(error, normalized ?? undefined) || 'Read failed';
+      update(state => ({
+        ...state,
+        blossomServerDiagnostics: applyBlossomReadError(state.blossomServerDiagnostics, server, error, now),
+      }));
+      if (normalized) {
+        blossomLogStore.add({
+          timestamp: now,
+          operation: 'get',
+          server: normalized,
+          hash: '',
+          success: false,
+          error: reason,
+        });
+      }
+    },
+
+    recordBlossomUploadError: (hash: string, error: string) => {
+      const now = Date.now();
+      let parsedServer: string | null = null;
+      let parsedReason = '';
+      update(state => {
+        const applied = applyBlossomUploadError(state.blossomServerDiagnostics, error, now);
+        parsedServer = applied.server;
+        parsedReason = applied.reason;
+        return {
+          ...state,
+          blossomServerDiagnostics: applied.diagnostics,
+          blossomLastUploadError: { hash, error: applied.reason, at: now },
+        };
+      });
+      blossomLogStore.add({
+        timestamp: now,
+        operation: 'put',
+        server: parsedServer ?? 'upload',
+        hash,
+        success: false,
+        error: parsedReason || cleanBlossomErrorMessage(error),
+      });
+    },
+
+    recordBlossomPushComplete: (
+      _treeName: string,
+      _pushed: number,
+      _skipped: number,
+      failed: number,
+      servers?: WorkerBlossomServerStatus[],
+    ) => {
+      const now = Date.now();
+      update(state => ({
+        ...state,
+        blossomServerDiagnostics: applyBlossomPushComplete(state.blossomServerDiagnostics, servers, now),
+        blossomLastUploadError: failed === 0 ? null : state.blossomLastUploadError,
+      }));
+    },
+
+    clearBlossomDiagnostics: () => {
+      update(state => ({
+        ...state,
+        blossomServerDiagnostics: {},
+        blossomLastUploadError: null,
+      }));
     },
 
     // Get current state synchronously (for compatibility)
@@ -326,6 +432,28 @@ export function setBlossomBandwidth(stats: BlossomBandwidthState): void {
   };
   appStore.setBlossomBandwidth(nextState);
   transportUsageStore.syncBlossomBandwidth(nextState);
+}
+
+export function setOwnBlossomServers(servers: string[]): void {
+  appStore.setOwnBlossomServers(servers);
+}
+
+export function recordBlossomReadError(server: string, error: string): void {
+  appStore.recordBlossomReadError(server, error);
+}
+
+export function recordBlossomUploadError(hash: string, error: string): void {
+  appStore.recordBlossomUploadError(hash, error);
+}
+
+export function recordBlossomPushComplete(
+  treeName: string,
+  pushed: number,
+  skipped: number,
+  failed: number,
+  servers?: WorkerBlossomServerStatus[],
+): void {
+  appStore.recordBlossomPushComplete(treeName, pushed, skipped, failed, servers);
 }
 
 export function setRelayBandwidth(stats: RelayBandwidthState): void {

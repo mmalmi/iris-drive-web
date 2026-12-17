@@ -209,6 +209,12 @@ export class WorkerAdapterSocial extends WorkerAdapterNostr {
     this.socialGraphVersionCallback = null;
     this.treeRootUpdateCallbacks.clear();
     this.identityChangeCallbacks.clear();
+    this.ownBlossomServersCallbacks.clear();
+    this.blossomReadErrorCallbacks.clear();
+    this.blossomUploadErrorCallbacks.clear();
+    this.blossomPushCompleteCallbacks.clear();
+    this.lastOwnBlossomServers = [];
+    this.hasOwnBlossomServers = false;
     this.p2pProvider = null;
   }
 }

@@ -1,6 +1,7 @@
 import { generateRequestId } from '@hashtree/core';
 import type {
   WorkerBlossomBandwidthStats as BlossomBandwidthStats,
+  WorkerBlossomServerStatus as BlossomServerStatus,
   WorkerBlossomUploadProgress as BlossomUploadProgress,
 } from '@hashtree/core';
 import { WorkerAdapterCore, type ExtendedWorkerRequest } from './workerAdapterCore';
@@ -25,6 +26,34 @@ export class WorkerAdapterBlossom extends WorkerAdapterCore {
   }
 
   /**
+   * Subscribe to own BUD-03 (kind 10063) discovered Blossom servers from worker.
+   * Replays the latest discovered list immediately if already received.
+   */
+  onOwnBlossomServers(callback: (servers: string[]) => void): () => void {
+    this.ownBlossomServersCallbacks.add(callback);
+    if (this.hasOwnBlossomServers) {
+      callback([...this.lastOwnBlossomServers]);
+    }
+    return () => this.ownBlossomServersCallbacks.delete(callback);
+  }
+
+  /**
+   * Subscribe to Blossom read errors reported by the worker.
+   */
+  onBlossomReadError(callback: (server: string, error: string) => void): () => void {
+    this.blossomReadErrorCallbacks.add(callback);
+    return () => this.blossomReadErrorCallbacks.delete(callback);
+  }
+
+  /**
+   * Subscribe to optimistic Blossom upload errors reported by the worker.
+   */
+  onBlossomUploadError(callback: (hash: string, error: string) => void): () => void {
+    this.blossomUploadErrorCallbacks.add(callback);
+    return () => this.blossomUploadErrorCallbacks.delete(callback);
+  }
+
+  /**
    * Set callback for background Blossom push progress (automatic pushes)
    */
   onBlossomPushProgress(callback: (treeName: string, current: number, total: number) => void): void {
@@ -32,10 +61,19 @@ export class WorkerAdapterBlossom extends WorkerAdapterCore {
   }
 
   /**
-   * Set callback for background Blossom push completion
+   * Subscribe to background Blossom push completion (including per-server results).
    */
-  onBlossomPushComplete(callback: (treeName: string, pushed: number, skipped: number, failed: number) => void): void {
-    this.blossomPushCompleteCallback = callback;
+  onBlossomPushComplete(
+    callback: (
+      treeName: string,
+      pushed: number,
+      skipped: number,
+      failed: number,
+      servers?: BlossomServerStatus[],
+    ) => void,
+  ): () => void {
+    this.blossomPushCompleteCallbacks.add(callback);
+    return () => this.blossomPushCompleteCallbacks.delete(callback);
   }
 
   /**
@@ -82,9 +120,26 @@ export class WorkerAdapterBlossom extends WorkerAdapterCore {
    * @param treeName - Optional tree name for progress tracking
    * @returns Push result with pushed/skipped/failed counts and error messages
    */
-  async pushToBlossom(cidHash: Uint8Array, cidKey?: Uint8Array, treeName?: string): Promise<{ pushed: number; skipped: number; failed: number; errors?: string[] }> {
+  async pushToBlossom(
+    cidHash: Uint8Array,
+    cidKey?: Uint8Array,
+    treeName?: string,
+  ): Promise<{
+    pushed: number;
+    skipped: number;
+    failed: number;
+    servers?: BlossomServerStatus[];
+    errors?: string[];
+  }> {
     const id = generateRequestId();
-    const response = await this.request<{ pushed: number; skipped: number; failed: number; error?: string; errors?: string[] }>({
+    const response = await this.request<{
+      pushed: number;
+      skipped: number;
+      failed: number;
+      servers?: BlossomServerStatus[];
+      error?: string;
+      errors?: string[];
+    }>({
       type: 'pushToBlossom',
       id,
       cidHash,
@@ -92,7 +147,13 @@ export class WorkerAdapterBlossom extends WorkerAdapterCore {
       treeName,
     } as ExtendedWorkerRequest, undefined, this.BLOSSOM_PUSH_REQUEST_TIMEOUT_MS);
     if (response.error) throw new Error(response.error);
-    return { pushed: response.pushed, skipped: response.skipped, failed: response.failed, errors: response.errors };
+    return {
+      pushed: response.pushed,
+      skipped: response.skipped,
+      failed: response.failed,
+      servers: response.servers,
+      errors: response.errors,
+    };
   }
 
   /**

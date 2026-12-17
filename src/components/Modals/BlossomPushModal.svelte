@@ -98,10 +98,6 @@
         progress = { current, total };
       });
 
-      adapter.onBlossomPushComplete(() => {
-        // Progress complete
-      });
-
       // Push to blossom via worker
       let result = await adapter.pushToBlossom(
         target.cid.hash,

@@ -1,8 +1,15 @@
 <script lang="ts">
+  import { formatBlossomFailureSummary, formatBlossomHostLabel } from '@iris/svelte-ui/blossomServersSettings';
   import { blossomLogStore } from '../../stores/blossomLog';
   import { appStore, formatBytes } from '../../store';
 
   let bandwidth = $derived($appStore.blossomBandwidth);
+  let failingServers = $derived(
+    Object.values($appStore.blossomServerDiagnostics)
+      .map((diag) => ({ url: diag.url, summary: formatBlossomFailureSummary(diag) }))
+      .filter((item) => item.summary.length > 0),
+  );
+  let lastUploadError = $derived($appStore.blossomLastUploadError);
 </script>
 
 <details class="mt-3">
@@ -19,6 +26,20 @@
         <div class="font-mono text-accent">{formatBytes(bandwidth.totalBytesReceived)}</div>
       </div>
     </div>
+    {#if failingServers.length > 0}
+      <div class="mt-2.5 border-t border-surface-3 pt-2 space-y-1">
+        <div class="text-xs text-text-3">Recent server errors</div>
+        {#each failingServers as item (item.url)}
+          <div class="text-xs text-danger">
+            <span class="font-medium">{formatBlossomHostLabel(item.url)}</span>: {item.summary}
+          </div>
+        {/each}
+      </div>
+    {:else if lastUploadError}
+      <div class="mt-2.5 border-t border-surface-3 pt-2 text-xs text-danger">
+        Last upload error: {lastUploadError.error}
+      </div>
+    {/if}
   </div>
 
   {#if $blossomLogStore.length > 0}
@@ -28,13 +49,15 @@
         <button onclick={() => blossomLogStore.clear()} class="btn-ghost text-xs text-text-3">Clear</button>
       </div>
       <div class="bg-surface-3 rounded text-xs font-mono max-h-32 overflow-y-auto overflow-x-auto p-2 space-y-1">
-        {#each $blossomLogStore as log (log.timestamp + log.hash)}
+        {#each $blossomLogStore as log, index (`${log.timestamp}:${log.operation}:${log.server}:${log.hash}:${index}`)}
           {@const time = new Date(log.timestamp).toLocaleTimeString()}
           <div class="flex items-center gap-2 whitespace-nowrap {log.success ? 'text-success' : 'text-danger'}">
             <span class="text-text-3">{time}</span>
             <span>{log.operation.toUpperCase()}</span>
             <span class="text-text-2">{log.server}</span>
-            <span class="text-text-3">{log.hash.slice(0, 8)}...</span>
+            {#if log.hash}
+              <span class="text-text-3">{log.hash.slice(0, 8)}...</span>
+            {/if}
             {#if log.success && log.bytes}
               <span class="text-text-3">{log.bytes}B</span>
             {:else if log.error}

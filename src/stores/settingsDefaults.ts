@@ -67,6 +67,7 @@ export interface NetworkSettings {
   relays: string[];
   blossomServers: BlossomServerConfig[];
   negentropyEnabled: boolean;
+  discoverOwnBlossomServers?: boolean;
 }
 
 function resolveDefaultNetworkRelays(): string[] {
@@ -86,4 +87,5 @@ export const DEFAULT_NETWORK_SETTINGS: NetworkSettings = {
         { url: 'https://cdn.iris.to', read: true, write: false },
       ],
   negentropyEnabled: false,
+  discoverOwnBlossomServers: true,
 };

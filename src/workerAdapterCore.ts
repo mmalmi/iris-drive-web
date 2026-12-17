@@ -20,6 +20,7 @@ import type {
   WorkerSignedEvent as SignedEvent,
   WorkerUnsignedEvent as UnsignedEvent,
   WorkerBlossomBandwidthStats as BlossomBandwidthStats,
+  WorkerBlossomServerStatus as BlossomServerStatus,
   WorkerBlossomUploadProgress as BlossomUploadProgress,
 } from '@hashtree/core';
 import { generateRequestId } from '@hashtree/core';
@@ -35,7 +36,11 @@ type PendingRequest = {
 
 export type SubscriptionCallback = (event: SignedEvent) => void;
 export type EoseCallback = (status?: HistoryStatus) => void;
-export type WorkerAdapterConfig = HashtreeWorkerConfig;
+export type WorkerAdapterConfig = HashtreeWorkerConfig & {
+  discoverOwnBlossomServers?: boolean;
+  discoverAuthorBlossomServers?: boolean;
+  allowLoopbackAuthorBlossomServers?: boolean;
+};
 export type ExtendedWorkerRequest = WorkerRequest | (Record<string, unknown> & {
   type: string;
   id?: string;
@@ -87,13 +92,24 @@ export class WorkerAdapterCore {
   // SocialGraph version callback
   protected socialGraphVersionCallback: ((version: number) => void) | null = null;
 
-  // Blossom upload progress callback
+  // Blossom upload progress & discovery callbacks
   protected blossomProgressCallback: ((progress: BlossomUploadProgress) => void) | null = null;
   protected blossomBandwidthCallback: ((stats: BlossomBandwidthStats) => void) | null = null;
+  protected ownBlossomServersCallbacks = new Set<(servers: string[]) => void>();
+  protected lastOwnBlossomServers: string[] = [];
+  protected hasOwnBlossomServers = false;
+  protected blossomReadErrorCallbacks = new Set<(server: string, error: string) => void>();
+  protected blossomUploadErrorCallbacks = new Set<(hash: string, error: string) => void>();
 
   // Background Blossom push progress callback (for automatic pushes)
   protected blossomPushProgressCallback: ((treeName: string, current: number, total: number) => void) | null = null;
-  protected blossomPushCompleteCallback: ((treeName: string, pushed: number, skipped: number, failed: number) => void) | null = null;
+  protected blossomPushCompleteCallbacks = new Set<(
+    treeName: string,
+    pushed: number,
+    skipped: number,
+    failed: number,
+    servers?: BlossomServerStatus[],
+  ) => void>();
 
   // Backup progress (worker → main thread notifications)
   protected driveBackupProgressCallbacks = new Set<(target: string, done: number, total: number) => void>();
@@ -346,9 +362,27 @@ export class WorkerAdapterCore {
           this.handleSocialGraphVersion(msg.version);
           break;
 
-        // Blossom upload progress
+        // Blossom upload progress & discovery
         case 'blossomBandwidth':
           this.handleBlossomBandwidth(msg.stats);
+          break;
+
+        case 'ownBlossomServers':
+          this.handleOwnBlossomServers(Array.isArray(msg.servers) ? msg.servers : []);
+          break;
+
+        case 'blossomReadError':
+          this.handleBlossomReadError(
+            typeof msg.server === 'string' ? msg.server : '',
+            typeof msg.error === 'string' ? msg.error : 'Read failed',
+          );
+          break;
+
+        case 'blossomUploadError':
+          this.handleBlossomUploadError(
+            typeof msg.hash === 'string' ? msg.hash : '',
+            typeof msg.error === 'string' ? msg.error : 'Upload failed',
+          );
           break;
 
         case 'blossomUploadProgress':
@@ -356,12 +390,21 @@ export class WorkerAdapterCore {
           break;
 
         // Background Blossom push progress
+        case 'blossomPushStarted':
+          break;
+
         case 'blossomPushProgress':
           this.blossomPushProgressCallback?.(msg.treeName, msg.current, msg.total);
           break;
 
         case 'blossomPushComplete':
-          this.blossomPushCompleteCallback?.(msg.treeName, msg.pushed, msg.skipped, msg.failed);
+          this.handleBlossomPushComplete(
+            msg.treeName,
+            msg.pushed,
+            msg.skipped,
+            msg.failed,
+            Array.isArray(msg.servers) ? msg.servers : undefined,
+          );
           break;
 
         // Tree root updates from worker (Nostr subscriptions)
@@ -788,6 +831,38 @@ export class WorkerAdapterCore {
 
   protected handleBlossomBandwidth(stats: BlossomBandwidthStats) {
     this.blossomBandwidthCallback?.(stats);
+  }
+
+  protected handleOwnBlossomServers(servers: string[]) {
+    this.lastOwnBlossomServers = [...servers];
+    this.hasOwnBlossomServers = true;
+    for (const callback of this.ownBlossomServersCallbacks) {
+      callback([...servers]);
+    }
+  }
+
+  protected handleBlossomReadError(server: string, error: string) {
+    for (const callback of this.blossomReadErrorCallbacks) {
+      callback(server, error);
+    }
+  }
+
+  protected handleBlossomUploadError(hash: string, error: string) {
+    for (const callback of this.blossomUploadErrorCallbacks) {
+      callback(hash, error);
+    }
+  }
+
+  protected handleBlossomPushComplete(
+    treeName: string,
+    pushed: number,
+    skipped: number,
+    failed: number,
+    servers?: BlossomServerStatus[],
+  ) {
+    for (const callback of this.blossomPushCompleteCallbacks) {
+      callback(treeName, pushed, skipped, failed, servers);
+    }
   }
 
   // ============================================================================

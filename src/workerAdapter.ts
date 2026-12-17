@@ -6,6 +6,7 @@ import type {
   WorkerPeerStats as PeerStats,
   WorkerRelayStats as RelayStats,
   WorkerBlossomBandwidthStats as BlossomBandwidthStats,
+  WorkerBlossomServerStatus as BlossomServerStatus,
   WorkerBlossomUploadProgress as BlossomUploadProgress,
 } from '@hashtree/core';
 import { nostr } from './nostr/client';
@@ -82,5 +83,6 @@ export function closeWorkerAdapter(): void {
 export type { PeerStats, RelayStats };
 export type {
   BlossomBandwidthStats as WorkerBlossomBandwidthStats,
+  BlossomServerStatus as WorkerBlossomServerStatus,
   BlossomUploadProgress as WorkerBlossomUploadProgress,
 };

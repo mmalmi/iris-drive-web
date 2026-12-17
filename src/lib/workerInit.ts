@@ -15,7 +15,14 @@ import {
   settingsStore,
   waitForSettingsLoaded,
 } from '../stores/settings';
-import { refreshFipsPeersIfChanged, setBlossomBandwidth } from '../store';
+import {
+  recordBlossomPushComplete,
+  recordBlossomReadError,
+  recordBlossomUploadError,
+  refreshFipsPeersIfChanged,
+  setBlossomBandwidth,
+  setOwnBlossomServers,
+} from '../store';
 import { setVisibleInterval } from './visibleInterval';
 import { startBackgroundSocialGraphRefresh } from './socialGraphRefresh';
 import { get } from 'svelte/store';
@@ -256,14 +263,15 @@ function syncBlossomServers(): void {
 
   const settings = get(settingsStore);
   const blossomServers = getEffectiveBlossomServers(settings.network.blossomServers);
+  const discoverOwnServers = settings.network.discoverOwnBlossomServers !== false;
 
   // Hash to avoid duplicate updates
-  const serversHash = JSON.stringify(blossomServers);
+  const serversHash = JSON.stringify({ blossomServers, discoverOwnServers });
   if (serversHash === lastBlossomServersHash) return;
   lastBlossomServersHash = serversHash;
 
-  console.log('[WorkerInit] Syncing blossom servers to worker:', blossomServers.length, 'servers');
-  adapter.setBlossomServers(blossomServers);
+  console.log('[WorkerInit] Syncing blossom servers to worker:', blossomServers.length, 'servers', { discoverOwnServers });
+  void adapter.setBlossomServers(blossomServers, { discoverOwnServers });
 }
 
 /**
@@ -403,6 +411,8 @@ export async function initHashtreeBackend(identity: WorkerInitIdentity): Promise
         storeName: 'hashtree-worker',
         relays: runtimeEndpoints.nostrRelays,
         blossomServers: runtimeEndpoints.blossomServers,
+        discoverOwnBlossomServers: settings.network.discoverOwnBlossomServers !== false,
+        ...(isTestMode ? { allowLoopbackAuthorBlossomServers: true } : {}),
         pubkey: identity.pubkey,
         nsec: identity.nsec,
       };
@@ -430,6 +440,18 @@ export async function initHashtreeBackend(identity: WorkerInitIdentity): Promise
       if (adapter) {
         adapter.onBlossomBandwidth((stats) => {
           setBlossomBandwidth(stats);
+        });
+        adapter.onOwnBlossomServers?.((servers) => {
+          setOwnBlossomServers(servers);
+        });
+        adapter.onBlossomReadError?.((server, error) => {
+          recordBlossomReadError(server, error);
+        });
+        adapter.onBlossomUploadError?.((hash, error) => {
+          recordBlossomUploadError(hash, error);
+        });
+        adapter.onBlossomPushComplete?.((treeName, pushed, skipped, failed, servers) => {
+          recordBlossomPushComplete(treeName, pushed, skipped, failed, servers);
         });
 
         if (backendMode === 'worker') {

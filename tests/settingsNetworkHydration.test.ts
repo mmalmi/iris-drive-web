@@ -92,6 +92,20 @@ describe('persisted network settings on a public host', () => {
     expect(DEFAULT_NETWORK_SETTINGS.relays).toEqual([]);
   });
 
+  test('preserves persisted discoverOwnBlossomServers opt-out while defaulting to true', async () => {
+    const saved = {
+      relays: ['wss://relay.example'],
+      blossomServers: [],
+      negentropyEnabled: false,
+      discoverOwnBlossomServers: false,
+    };
+    persistence.get.mockImplementation(async key => key === 'network' ? { key, value: saved } : undefined);
+    const { settingsStore, waitForSettingsLoaded, DEFAULT_NETWORK_SETTINGS } = await import('../src/stores/settings');
+    expect(DEFAULT_NETWORK_SETTINGS.discoverOwnBlossomServers).toBe(true);
+    await waitForSettingsLoaded();
+    expect(settingsStore.getState().network).toEqual(saved);
+  });
+
   test('reports a failed read instead of treating it as an absent network row', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     persistence.get.mockImplementation(async key => {

@@ -261,6 +261,9 @@ async function loadSettings() {
         relays: network.relays ?? [],
         blossomServers,
         negentropyEnabled: network.negentropyEnabled ?? DEFAULT_NETWORK_SETTINGS.negentropyEnabled,
+        ...(typeof network.discoverOwnBlossomServers === 'boolean'
+          ? { discoverOwnBlossomServers: network.discoverOwnBlossomServers }
+          : {}),
       };
     } else {
       updates.network = DEFAULT_NETWORK_SETTINGS;

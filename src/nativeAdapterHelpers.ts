@@ -15,6 +15,8 @@ import type { RuntimeSubscription } from 'nostr-pubsub';
 export type RelayConfig = {
   relays: string[];
   blossomServers?: WorkerBlossomServerConfig[];
+  discoverOwnBlossomServers?: boolean;
+  allowLoopbackAuthorBlossomServers?: boolean;
   pubkey: string;
   nsec?: string;
   storeName?: string;
