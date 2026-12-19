@@ -60,10 +60,10 @@
       "integrity": "sha512-VGorBYNsLBZp4arOzaq1rycd4yFp5JLwxdkVTNZg1HV8o/5PiSpLZR1tQd6iLayRyDPVeIbphZzn/cLqRkoftw=="
     },
     "@hashtree/fips-transport": {
-      "version": "0.5.15",
-      "url": "https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.82/hashtree-fips-transport-0.5.15.tgz",
-      "sha256": "f995c176d3674bccea8ff46b63673435830fe9bb29b28e1b1cba8c37ada4e738",
-      "integrity": "sha512-wC7pKzd2nGyTG/YLUxnG5pKKBhZ8VIkftiO0ddXqtYyk5x1qdj1srqfPdFhDoYitahlbd15wjqr+VzSBVs+//w=="
+      "version": "0.5.16",
+      "url": "https://github.com/mmalmi/hashtree/releases/download/hashtree-ts-runtime-v0.5.83/hashtree-fips-transport-0.5.16.tgz",
+      "sha256": "4f0026018c7f3a15ff74bf92889cd3131b55b027bdf5ec4ac06ae73a56aa514d",
+      "integrity": "sha512-ad82zPyjsEzU5coFz1jwJJcSVUIB6WJmZlVULRnOUbtxk4fSysS0JnKgBvJenLa/3I8mn3aQYpZY6Nvkb8oCvQ=="
     },
     "@hashtree/nostr-pubsub": {
       "version": "0.1.23",
@@ -78,40 +78,40 @@
       "integrity": "sha512-icH+idY9yBLG8JsvDEQ73uSCnOJ1l6wGU6fvqu/HMVDwpz93XB4TyNxPSROKN1I7csUX0G8VOXmykGIOJdJehA=="
     },
     "@fips/core": {
-      "version": "0.0.69",
-      "url": "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.74/fips-core-0.0.69.tgz",
-      "sha256": "58f8a963df0b42485068dc14873a41ee9515daa0b17ea1002522a108f3c9a561",
-      "integrity": "sha512-BbbmIog9/u3AEWxK/uF3gtlf9cRRY1TW36EVn4WZauBazmCdo6Oc3ZxCwGYt8i7IYTUsTryY7QhVOO2fpZZECg=="
+      "version": "0.0.70",
+      "url": "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.75/fips-core-0.0.70.tgz",
+      "sha256": "47d2a8dd5c6c34162de03a19ba8790667a5d7dd93d8db7d80f9f9748b208ea42",
+      "integrity": "sha512-HW2qhCTTR2Y6NUjRxu9MVakgEG/Ym3hHj10aotr44wcPxv9W+RMPyow4tyZPQqwtbW35zvDleRG8uUb0ySvokQ=="
     },
     "@fips/browser": {
-      "version": "0.0.34",
-      "url": "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.74/fips-browser-0.0.34.tgz",
-      "sha256": "940fedfc1423bc1cd9d728f3db84c6c59d1441d144672df4e1c8cbf5024ae5ec",
-      "integrity": "sha512-WaUEUg6HOJPZ4MfOF4Uw3rdrdRejYZDMIi38HAQ5AlbQld4Bvmf6W0ae7ssOAxqyCK8+rIBtg3NePQxMAgBZzw=="
+      "version": "0.0.35",
+      "url": "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.75/fips-browser-0.0.35.tgz",
+      "sha256": "f5d6b4d2aeb4a06103443ff7571860f50873fb034aec9a262e36bcb7b2cd628e",
+      "integrity": "sha512-rOGje2ExA9kD+b9aNH+yLjWhefiMgdn+GbEAfjJO1A6c6bHGmMFgY9+vC94WhcGtazHxD1tRGi2rrL9oJDxW0A=="
     },
     "@fips/transport-ethernet": {
-      "version": "0.0.51",
-      "url": "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.74/fips-transport-ethernet-0.0.51.tgz",
-      "sha256": "3e038071d6343fe57ae2deec024264c835ab5281c7fc796ecaf1a96676dfeef5",
-      "integrity": "sha512-dvJ3YBksobJsu1ZZ5xk77zp7+7zhpCtItKBNtDgTmBtNceKOHY/Am6wmSsELSQbicjYpXrlgbX5iflxiPzAn7A=="
+      "version": "0.0.52",
+      "url": "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.75/fips-transport-ethernet-0.0.52.tgz",
+      "sha256": "4af261051a08abfc92816585468875346ce0f8739974def8a59526bc34ebf22d",
+      "integrity": "sha512-vqxyuI4lIgypwhLo/rcYh9qvpugR4mP/wX/aZ1d7TeQgY/ucB/I15iXKkhHkEaZOYr1KrRHdYvhrU1qv4P3FEQ=="
     },
     "@fips/transport-memory": {
-      "version": "0.0.29",
-      "url": "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.74/fips-transport-memory-0.0.29.tgz",
-      "sha256": "580a244944f8fb213f085e296b40d32e14dcb23b17e3d32886cd53a7a94bb0de",
-      "integrity": "sha512-43JAs75ZBAO0TGzZU6AAjRXvMoyQQ4S6L7YqV/38MH6c+2oLfutQrxN50s+8tx1ekN9bKyUXJjBgpAYIjnsevg=="
+      "version": "0.0.30",
+      "url": "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.75/fips-transport-memory-0.0.30.tgz",
+      "sha256": "dcd109039297f87ae5f6cf9dd2df79a5ea3471461e7bec696f41078023bd3dff",
+      "integrity": "sha512-qay9qGnabJTSJpBee/gNjT9e5sbjyPoVakeghO+GjRsXxA5VJZI/EzsErYYUwmSVrBdWHimvtpVv22QpT9FN7A=="
     },
     "@fips/transport-webrtc": {
-      "version": "0.0.73",
-      "url": "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.74/fips-transport-webrtc-0.0.73.tgz",
-      "sha256": "37c8941dcbb7b474735a427b9cf8c12b3d652d4d85d88678149e20e43726cf48",
-      "integrity": "sha512-5P6HsaEEdWr2FRzaFkDmHoxznYmjhCuXlWk5Sh5zYvzVYoo/Oq4b8zz59wO8ZBeajRFiksgGd5VI38mV1vQqkQ=="
+      "version": "0.0.74",
+      "url": "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.75/fips-transport-webrtc-0.0.74.tgz",
+      "sha256": "bc6475061b552fff62a2494f3e1a6ae9fcadf06ede2e603179cbb0a8af306fe7",
+      "integrity": "sha512-I7bI/eCVH7+PWrN6NyQXGqkusRAcdJkCPD7xeCe26866A/tEc5HgioQi+s9E+BPBzzJmVdPv+7Duk5tPKiiOug=="
     },
     "@fips/transport-websocket": {
-      "version": "0.0.27",
-      "url": "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.74/fips-transport-websocket-0.0.27.tgz",
-      "sha256": "8ba6d43a7fedb5c5e0f4e480191ea9477be4683d46a7101293ad352f137fb1ff",
-      "integrity": "sha512-j6eLXrz1/SnAyj2fa4unl1e32i6KMdlwgMlmd3KcofngAe70G7Jc8CjKbtmddhtyqSFAAgYuLN4fZ7AL10jQgw=="
+      "version": "0.0.28",
+      "url": "https://github.com/mmalmi/fips-ts/releases/download/runtime-v0.0.75/fips-transport-websocket-0.0.28.tgz",
+      "sha256": "5f938652d411051f13adac6ea86a2db2fb03f60975fb95f912313aeb2bd26d3e",
+      "integrity": "sha512-+N5blbeqEyFoGxS8PFLmLq9fVubNcQsf33wtL6I2IfQfNZTG7hjoq841+DfLqZ3b6X/MOB71XhRDC2M8MaL24w=="
     },
     "nostr-pubsub": {
       "version": "0.5.55",
