@@ -124,6 +124,7 @@ export class WorkerAdapterBlossom extends WorkerAdapterCore {
     cidHash: Uint8Array,
     cidKey?: Uint8Array,
     treeName?: string,
+    options?: { localOnly?: boolean },
   ): Promise<{
     pushed: number;
     skipped: number;
@@ -145,6 +146,7 @@ export class WorkerAdapterBlossom extends WorkerAdapterCore {
       cidHash,
       cidKey,
       treeName,
+      ...(options?.localOnly ? { localOnly: true } : {}),
     } as ExtendedWorkerRequest, undefined, this.BLOSSOM_PUSH_REQUEST_TIMEOUT_MS);
     if (response.error) throw new Error(response.error);
     return {

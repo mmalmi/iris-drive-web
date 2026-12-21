@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { parseDeviceApprovalBootstrap } from '@iris/identity';
-  import UserSettingsPanel from '@iris/svelte-ui/UserSettingsPanel.svelte';
   import type { UserSettingsKey } from '@iris/svelte-ui/userSettings';
+  import DriveDevicesPanel from './DriveDevicesPanel.svelte';
   import {
     approveDriveDeviceApprovalBootstrap,
     getCurrentNostrIdentitySession,
@@ -267,12 +267,9 @@
       </section>
     {/if}
 
-    <UserSettingsPanel
+    <DriveDevicesPanel
       {keys}
       {canManage}
-      showSummary={false}
-      showDevicesHeading={false}
-      keyBadgeMode="admin"
       {actionBusyKey}
       onGrantAdmin={grantAdmin}
       onRevokeAdmin={adminCount > 1 ? revokeAdmin : undefined}

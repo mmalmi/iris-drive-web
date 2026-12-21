@@ -4,6 +4,7 @@
   import Header from './components/Header.svelte';
   import NostrLogin from './components/NostrLogin.svelte';
   import ConnectivityIndicator from './components/ConnectivityIndicator.svelte';
+  import DriveSyncIndicator from './components/DriveSyncIndicator.svelte';
   import BandwidthIndicator from './components/BandwidthIndicator.svelte';
   import SearchInput from './components/SearchInput.svelte';
   import TrashMaintenance from './components/TrashMaintenance.svelte';
@@ -189,6 +190,7 @@
       {#if showBandwidth}
         <BandwidthIndicator />
       {/if}
+      <DriveSyncIndicator />
       <ConnectivityIndicator showAlways={showConnectivity} />
       <NostrLogin />
     </div>

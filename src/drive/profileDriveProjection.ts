@@ -97,6 +97,22 @@ export class ProfileDriveProjection {
   private readonly roots = new Map<string, Map<string, ProfileDriveRootCandidate>>();
   /** The deletions the view merged last took in, by Drive: path → when. */
   private readonly deletions = new Map<string, { root: string; at: Map<string, number> }>();
+  private readonly listeners = new Set<(rootScopeId: string, driveId: string) => void>();
+
+  onRootChanged(listener: (rootScopeId: string, driveId: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  private emitRootChanged(rootScopeId: string, driveId: string): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(rootScopeId, driveId);
+      } catch (error) {
+        console.warn('[profileDriveProjection] Listener error:', error);
+      }
+    }
+  }
 
   add(event: Event, parsed: ParsedDriveRootEvent): boolean {
     if (event.pubkey !== parsed.app_key_pubkey_hex) return false;
@@ -110,6 +126,7 @@ export class ProfileDriveProjection {
     const current = byAppKey.get(event.pubkey);
     if (current && !isDriveRootEventNewer(event, current.event)) return false;
     byAppKey.set(event.pubkey, { event, parsed });
+    this.emitRootChanged(parsed.root_scope_id, parsed.drive_id);
     return true;
   }
 
@@ -180,6 +197,7 @@ export class ProfileDriveProjection {
       }
     }
     if (byAppKey.size === 0) this.roots.delete(key);
+    if (changed) this.emitRootChanged(rootScopeId, driveId);
     return changed;
   }
 

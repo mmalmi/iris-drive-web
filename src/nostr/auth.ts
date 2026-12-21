@@ -765,7 +765,7 @@ async function uploadDriveRootForApproval(
   if (!adapter?.pushToBlossom) {
     throw new Error('Drive storage is not ready to hand files to the approved device');
   }
-  const upload = await adapter.pushToBlossom(current.hash, current.key, DRIVE_ROOT_NAME);
+  const upload = await adapter.pushToBlossom(current.hash, current.key, DRIVE_ROOT_NAME, { localOnly: true });
   if (upload.failed > 0) {
     throw new Error(`Could not upload ${upload.failed} Drive blocks for the approved device`);
   }

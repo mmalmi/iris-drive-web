@@ -104,4 +104,19 @@ describe('sending each block to a file server once', () => {
     await send(`${SERVER}/upload`, { method: 'PUT', body: 'no hash header' });
     expect(real).toHaveBeenCalledTimes(3);
   });
+
+  it('remembers blocks confirmed by a successful HEAD check while keeping HEAD probes live', async () => {
+    const real = vi.fn(async (_url: string, init?: RequestInit) => (
+      init?.method === 'HEAD' ? new Response(null, { status: 200 }) : stored(HASH_A)
+    ));
+    const send = uploadOnceFetch(real as unknown as typeof fetch, new ConfirmedUploads());
+
+    expect((await send(`${SERVER}/${HASH_A}.bin`, { method: 'HEAD' })).status).toBe(200);
+    // Subsequent PUT is answered from memory without re-uploading.
+    expect((await upload(send, HASH_A)).status).toBe(200);
+    expect(real).toHaveBeenCalledTimes(1);
+    // A later HEAD still reaches the server (so fresh backup checks remain truthful).
+    expect((await send(`${SERVER}/${HASH_A}.bin`, { method: 'HEAD' })).status).toBe(200);
+    expect(real).toHaveBeenCalledTimes(2);
+  });
 });

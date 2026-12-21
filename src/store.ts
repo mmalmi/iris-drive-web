@@ -407,7 +407,7 @@ export async function refreshFipsStats(): Promise<void> {
 
 let lastFipsPeerStates = '';
 function fipsPeerStates(peers: PeerInfo[]): string {
-  return peers.map((peer) => `${peer.peerId}:${peer.state}`).join(',');
+  return peers.map((peer) => `${peer.peerId}:${peer.state}:${peer.transport ?? ''}`).join(',');
 }
 
 /** Updates the peers shown only when one connected or left, so an idle app wakes nothing. */

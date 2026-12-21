@@ -37,6 +37,7 @@ import { subscribeToTreeRoot } from '../stores/treeRootResolver';
 import { settingsStore } from '../stores/settings';
 import { waitForWorkerAdapter } from './workerInit';
 import { publishEvent } from './nostrPublish';
+import { watchOwnDriveSync } from './driveSyncStatus';
 
 export interface DeviceStorageState {
   /** The signed-in account; null when signed out. */
@@ -318,6 +319,7 @@ function follow(): void {
   measuredRoot = null;
   lastMeasuredAt = 0;
   newest.clear();
+  watchOwnDriveSync(me?.profile ?? null);
   deviceStorage.set(blank(me?.profile ?? null, me?.pubkey ?? null));
   if (!me) return;
   const sub = nostr.subscribe(deviceStorageFilter(me.profile), { closeAfterHistory: false });
@@ -337,20 +339,7 @@ function seenBy(me: Account): Record<string, number> {
     .map(([device, version]) => [device, version.seq]));
 }
 
-function driveChanged(): void {
-  const me = account();
-  if (!me || accountKey(me) !== current) return;
-  const versions = profileDriveProjection.heldVersions(me.profile, DRIVE_ROOT_NAME, new Set(me.devices));
-  deviceStorage.update((state) => ({ ...state, versions }));
-  const root = getTreeRootSync(me.profile, DRIVE_ROOT_NAME);
-  if (awaitingRoot !== null && root?.key) {
-    measureSoon(0, awaitingRoot);
-  } else if (root?.key) {
-    // The first version seen after opening is a change only if it is not the one last reported.
-    const version = toHex(root.hash);
-    if (measuredRoot === null) measuredRoot = readSent(me.profile)?.report.root ?? '';
-    if (version !== measuredRoot) measureLater();
-  }
+function scheduleSeenReport(): void {
   if (seenTimer) return;
   seenTimer = setTimeout(() => {
     seenTimer = null;
@@ -364,6 +353,29 @@ function driveChanged(): void {
   }, SEEN_AFTER_MS);
 }
 
+function refreshVersions(): void {
+  const me = account();
+  if (!me || accountKey(me) !== current) return;
+  const versions = profileDriveProjection.heldVersions(me.profile, DRIVE_ROOT_NAME, new Set(me.devices));
+  deviceStorage.update((state) => ({ ...state, versions }));
+  scheduleSeenReport();
+}
+
+function driveChanged(): void {
+  const me = account();
+  if (!me || accountKey(me) !== current) return;
+  refreshVersions();
+  const root = getTreeRootSync(me.profile, DRIVE_ROOT_NAME);
+  if (awaitingRoot !== null && root?.key) {
+    measureSoon(0, awaitingRoot);
+  } else if (root?.key) {
+    // The first version seen after opening is a change only if it is not the one last reported.
+    const version = toHex(root.hash);
+    if (measuredRoot === null) measuredRoot = readSent(me.profile)?.report.root ?? '';
+    if (version !== measuredRoot) measureLater();
+  }
+}
+
 /** Follows the signed-in account's devices. Safe to call more than once. */
 export function startDeviceStorage(): void {
   if (started) return;
@@ -371,11 +383,18 @@ export function startDeviceStorage(): void {
   nostrStore.subscribe(() => follow());
   let watched = '';
   let unwatch = () => {};
+  let unwatchProjection = () => {};
   deviceStorage.subscribe(({ profile }) => {
     if ((profile ?? '') === watched) return;
     watched = profile ?? '';
     unwatch();
+    unwatchProjection();
     unwatch = profile ? treeRootRegistry.subscribe(profile, DRIVE_ROOT_NAME, driveChanged) : () => {};
+    unwatchProjection = profile
+      ? profileDriveProjection.onRootChanged((scope, driveId) => {
+        if (scope === profile && driveId === DRIVE_ROOT_NAME) refreshVersions();
+      })
+      : () => {};
     if (profile) driveChanged();
   });
   setInterval(() => measureIfStale(0), HOUR);

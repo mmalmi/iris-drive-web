@@ -95,6 +95,41 @@ export function folderLines(report: DeviceStorageReport): FolderLine[] {
   return lines;
 }
 
+export type DeviceConnectionKind = 'direct' | 'mesh' | 'offline';
+
+export const CONNECTION_LABEL: Record<DeviceConnectionKind, string> = {
+  direct: 'Connected',
+  mesh: 'Connected via mesh',
+  offline: 'Not connected',
+};
+
+export const CONNECTION_DETAIL: Record<DeviceConnectionKind, string> = {
+  direct: 'Linked directly to this device',
+  mesh: 'Connected through another device',
+  offline: 'Not linked directly right now. Changes still sync automatically.',
+};
+
+/** How this device is currently connected to `pubkey`. */
+export function deviceConnection(
+  pubkey: string,
+  peers: ReadonlyArray<{ pubkey: string; state: string; transport?: string }>,
+): DeviceConnectionKind {
+  let routed = false;
+  for (const peer of peers) {
+    if (peer.pubkey !== pubkey || peer.state !== 'connected') continue;
+    if (peer.transport !== 'fips-mesh') return 'direct';
+    routed = true;
+  }
+  return routed ? 'mesh' : 'offline';
+}
+
+/** Short summary of how many devices are connected, matching native Drive. */
+export function connectedDeviceSummary(rows: ReadonlyArray<{ current: boolean; connected: boolean }>): string {
+  if (rows.length <= 1) return '';
+  const connected = rows.filter((row) => row.current || row.connected).length;
+  return `${connected} of ${rows.length} connected`;
+}
+
 export type SyncState = 'in-sync' | 'behind' | 'ahead' | 'apart';
 
 export const SYNC_LABEL: Record<SyncState, string> = {
@@ -122,9 +157,10 @@ export function syncState(
   report: DeviceStorageReport | null,
   held: Record<string, { seq: number }>,
   devices: string[],
+  options: { pendingLocalWrite?: boolean } = {},
 ): SyncState | null {
   if (!report?.seen) return null;
-  let behind = false;
+  let behind = options.pendingLocalWrite === true;
   let ahead = false;
   for (const other of devices) {
     if (other === device) continue;

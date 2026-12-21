@@ -215,6 +215,7 @@ export class NativeBackendAdapter implements BackendAdapter {
     cidHash: Uint8Array,
     cidKey?: Uint8Array,
     treeName?: string,
+    options?: { localOnly?: boolean },
   ): Promise<{
     pushed: number;
     skipped: number;
@@ -246,16 +247,26 @@ export class NativeBackendAdapter implements BackendAdapter {
       this.blossomProgressCallback?.(this.blossomSession);
     });
 
-    const result = await tree.push(target, uploadStore, {
-      onProgress: (current, total) => {
-        if (this.blossomSession) {
-          this.blossomSession.processedChunks = current;
-          this.blossomSession.totalChunks = total;
-          this.blossomProgressCallback?.(this.blossomSession);
-        }
-        this.blossomPushProgressCallback?.(name, current, total);
-      },
-    });
+    const onProgress = (current: number, total: number) => {
+      if (this.blossomSession) {
+        this.blossomSession.processedChunks = current;
+        this.blossomSession.totalChunks = total;
+        this.blossomProgressCallback?.(this.blossomSession);
+      }
+      this.blossomPushProgressCallback?.(name, current, total);
+    };
+
+    const result = options?.localOnly
+      ? await (async () => {
+        const { pushLocalTree } = await import('./workers/localBlossomPush');
+        const store = tree.getStore();
+        return pushLocalTree(target, {
+          has: (hash) => store.has(hash),
+          get: async (hash) => (await store.has(hash) ? store.get(hash) : null),
+          getRoot: (hash) => store.get(hash),
+        }, uploadStore, { onProgress });
+      })()
+      : await tree.push(target, uploadStore, { onProgress });
 
     const servers = Array.from(perServer.values());
     for (const cb of this.blossomPushCompleteCallbacks) {

@@ -10,7 +10,15 @@ import {
   type DeviceStorageReport,
 } from '../src/drive/deviceStorageReport';
 import { forgetHolding, measureHolding, type HoldingParts } from '../src/workers/driveHolding';
-import { folderLines, fullCopyCount, holdingLabel, spaceLabel, syncState } from '../src/lib/deviceStorageView';
+import {
+  connectedDeviceSummary,
+  deviceConnection,
+  folderLines,
+  fullCopyCount,
+  holdingLabel,
+  spaceLabel,
+  syncState,
+} from '../src/lib/deviceStorageView';
 import { hexToBytes } from '@noble/hashes/utils.js';
 // Built by native Iris Drive (`crates/iris-drive-core/src/device_storage`, test
 // `a_report_built_here_has_the_web_shape_and_opens_for_the_web_device` with NATIVE_EVENT_OUT).
@@ -231,7 +239,31 @@ describe('what the Storage page says', () => {
     expect(syncState(laptop, report({ seen: { [me]: 4, [phone]: 7 } }), held, devices)).toBe('behind');
     expect(syncState(laptop, report({ seen: { [me]: 5, [phone]: 8 } }), held, devices)).toBe('ahead');
     expect(syncState(laptop, report({ seen: { [me]: 4, [phone]: 8 } }), held, devices)).toBe('apart');
+    expect(syncState(laptop, report({ seen: { [me]: 5, [phone]: 7 } }), held, devices, { pendingLocalWrite: true })).toBe('behind');
+    expect(syncState(laptop, report({ seen: { [me]: 5, [phone]: 8 } }), held, devices, { pendingLocalWrite: true })).toBe('apart');
     expect(syncState(laptop, report(), held, devices)).toBeNull();
+  });
+
+  it('classifies direct, mesh, and offline device connections and summarizes connected counts', () => {
+    expect(deviceConnection('a', [
+      { pubkey: 'a', state: 'connected', transport: 'fips-webrtc' },
+    ])).toBe('direct');
+    expect(deviceConnection('a', [
+      { pubkey: 'a', state: 'connected', transport: 'fips-mesh' },
+    ])).toBe('mesh');
+    expect(deviceConnection('a', [
+      { pubkey: 'a', state: 'connected', transport: 'fips-mesh' },
+      { pubkey: 'a', state: 'connected', transport: 'fips-webrtc' },
+    ])).toBe('direct');
+    expect(deviceConnection('a', [
+      { pubkey: 'a', state: 'disconnected', transport: 'fips-webrtc' },
+    ])).toBe('offline');
+    expect(connectedDeviceSummary([{ current: true, connected: false }])).toBe('');
+    expect(connectedDeviceSummary([
+      { current: true, connected: false },
+      { current: false, connected: true },
+      { current: false, connected: false },
+    ])).toBe('2 of 3 connected');
   });
 });
 

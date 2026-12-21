@@ -14,8 +14,18 @@
   import { currentBrowserDeviceLabel, distinctDeviceLabels } from '../../drive/deviceLabels';
   import { deviceStorage, followDeviceStorage } from '../../lib/deviceStorage';
   import {
+    OWN_SYNC_LABEL,
+    ownDriveSyncStatus,
+    retryOwnDriveSync,
+    type OwnDriveSyncPhase,
+  } from '../../lib/driveSyncStatus';
+  import {
     ageLabel,
     appIcon,
+    connectedDeviceSummary,
+    CONNECTION_DETAIL,
+    CONNECTION_LABEL,
+    deviceConnection,
     driveSize,
     folderLines,
     fullCopyCount,
@@ -25,6 +35,7 @@
     syncState,
     SYNC_DETAIL,
     SYNC_LABEL,
+    type DeviceConnectionKind,
     type DeviceRow,
     type SyncState,
   } from '../../lib/deviceStorageView';
@@ -32,8 +43,14 @@
   let labels = $state<Record<string, string>>({});
   let open = $state<Record<string, boolean>>({});
   let now = $state(Date.now());
+  let retryingSync = $state(false);
 
   let held = $derived($deviceStorage);
+  let ownSync = $derived($ownDriveSyncStatus.profileId === held.profile ? $ownDriveSyncStatus : null);
+  let ownPhase = $derived<OwnDriveSyncPhase>(ownSync?.phase ?? 'up-to-date');
+  let ownDetail = $derived(ownSync?.detail ?? 'All changes on this device have been sent');
+  let pendingLocalWrite = $derived(ownPhase !== 'up-to-date');
+
   let rows = $derived.by((): DeviceRow[] => {
     void $nostrStore;
     const session = getCurrentNostrIdentitySession();
@@ -60,11 +77,39 @@
   let drive = $derived(driveSize(rows));
   let copies = $derived(fullCopyCount(rows));
   let deviceKeys = $derived(rows.map((row) => row.pubkey));
-  let connected = $derived(new Set($appStore.peers.filter((peer) => peer.state === 'connected').map((peer) => peer.pubkey)));
+  let connectionByKey = $derived(new Map<string, DeviceConnectionKind>(
+    rows.map((row) => [row.pubkey, deviceConnection(row.pubkey, $appStore.peers)]),
+  ));
+  let connectionSummary = $derived(connectedDeviceSummary(rows.map((row) => ({
+    current: row.current,
+    connected: connectionByKey.get(row.pubkey) !== 'offline',
+  }))));
   const SYNC_TONE: Record<SyncState, string> = { 'in-sync': 'text-success', behind: 'text-warning', ahead: 'text-text-2', apart: 'text-warning' };
+  const OWN_SYNC_TONE: Record<OwnDriveSyncPhase, string> = {
+    'up-to-date': 'text-success',
+    syncing: 'text-accent',
+    pending: 'text-warning',
+    error: 'text-danger',
+  };
+  const OWN_SYNC_DOT: Record<OwnDriveSyncPhase, string> = {
+    'up-to-date': 'bg-success',
+    syncing: 'bg-accent',
+    pending: 'bg-warning',
+    error: 'bg-danger',
+  };
   let scale = $derived(Math.max(1, drive?.file_bytes ?? 0, ...rows.map((row) => row.report?.file_bytes ?? 0)));
 
   const width = (bytes: number, of: number) => `${Math.min(100, (bytes / Math.max(1, of)) * 100)}%`;
+
+  async function retrySync(): Promise<void> {
+    if (retryingSync) return;
+    retryingSync = true;
+    try {
+      await retryOwnDriveSync();
+    } finally {
+      retryingSync = false;
+    }
+  }
 
   onMount(() => {
     const stopFollowing = followDeviceStorage();
@@ -86,25 +131,32 @@
 </script>
 
 {#snippet connection(pubkey: string, sync: SyncState | null = null)}
-  {@const linked = connected.has(pubkey)}
-  <span class="flex items-center gap-1.5 text-xs text-text-3" data-testid="device-storage-status">
+  {@const conn = connectionByKey.get(pubkey) ?? 'offline'}
+  {@const linked = conn !== 'offline'}
+  <span class="flex min-w-0 items-center gap-1.5 whitespace-nowrap overflow-hidden text-xs leading-4 text-text-3" data-testid="device-storage-status">
     <span class="h-2 w-2 shrink-0 rounded-full {linked ? 'bg-success' : 'bg-text-3 opacity-50'}" aria-hidden="true"></span>
     <span
+      class="shrink-0"
       data-testid="device-storage-connection"
-      title={linked ? 'Linked directly to this device' : 'No direct connection. Changes can still arrive through relays.'}
-    >{linked ? 'Connected' : 'Not connected'}</span>
-    {#if sync === 'in-sync'}
-      <span aria-hidden="true">·</span>
-      <span class={SYNC_TONE[sync]} data-testid="device-storage-sync" title={SYNC_DETAIL[sync]}>{SYNC_LABEL[sync]}</span>
+      title={CONNECTION_DETAIL[conn]}
+    >{CONNECTION_LABEL[conn]}</span>
+    {#if sync}
+      <span class="shrink-0" aria-hidden="true">·</span>
+      <span class="min-w-0 truncate {SYNC_TONE[sync]}" data-testid="device-storage-sync" title={SYNC_DETAIL[sync]}>{SYNC_LABEL[sync]}</span>
     {/if}
   </span>
 {/snippet}
 
 {#if rows.length > 0}
   <section class="space-y-3" data-testid="device-storage">
-    <div class="flex items-center justify-between">
-      <h3 class="text-xs font-medium text-muted uppercase tracking-wide">Your devices</h3>
-      <a href="#/settings/user" class="btn-ghost text-xs no-underline">Manage</a>
+    <div class="flex items-center justify-between gap-2">
+      <div class="flex items-baseline gap-2 min-w-0">
+        <h3 class="text-xs font-medium text-muted uppercase tracking-wide">Your devices</h3>
+        {#if connectionSummary}
+          <span class="text-xs text-text-3" data-testid="device-storage-connected-summary">{connectionSummary}</span>
+        {/if}
+      </div>
+      <a href="#/settings/user" class="btn-ghost text-xs no-underline shrink-0">Manage</a>
     </div>
     <p class="min-h-5 text-sm text-text-2" data-testid="device-storage-summary">
       {#if drive}
@@ -116,7 +168,7 @@
     <ul class="devices list-none rounded bg-surface-2 overflow-hidden" aria-label="Your devices">
       {#each rows as row (row.pubkey)}
         {@const report = row.report}
-        {@const sync = row.current ? null : syncState(row.pubkey, report, held.versions, deviceKeys)}
+        {@const sync = row.current ? null : syncState(row.pubkey, report, held.versions, deviceKeys, { pendingLocalWrite })}
         <li data-testid="device-storage-row" aria-label={row.name}>
           <button
             class="w-full p-3 text-left flex items-start gap-3 transition-colors {report ? 'hover:bg-surface-3/40' : 'cursor-default'}"
@@ -124,7 +176,7 @@
             aria-expanded={report ? !!open[row.pubkey] : undefined}
             onclick={() => { open = { ...open, [row.pubkey]: !open[row.pubkey] }; }}
           >
-            <span class="{appIcon(report?.app ?? '')} mt-0.5 shrink-0 text-lg text-text-3" aria-hidden="true"></span>
+            <span class="{appIcon(report?.app ?? (row.current ? 'web' : ''))} mt-0.5 shrink-0 text-lg text-text-3" aria-hidden="true"></span>
             <span class="device-body min-w-0 flex-1 space-y-1.5">
               <span class="device-heading grid items-center gap-x-3 gap-y-0.5">
                 <span class="flex min-w-0 items-baseline gap-2 text-sm font-medium text-text-1">
@@ -138,24 +190,32 @@
               <span class="block h-1.5 rounded-full bg-surface-3 overflow-hidden" class:invisible={!report} aria-hidden="true">
                 <span class="block h-full bg-accent" style="width: {width(report?.held_bytes ?? 0, scale)}"></span>
               </span>
-              {#if !row.current}
-                <span class="block min-h-4 text-xs">
-                  {#if !report}
-                    {@render connection(row.pubkey)}
-                  {:else if sync && sync !== 'in-sync'}
-                    <span class={SYNC_TONE[sync]} data-testid="device-storage-sync" title={SYNC_DETAIL[sync]}>{SYNC_LABEL[sync]}</span>
-                  {/if}
+              {#if row.current}
+                <span class="flex min-w-0 items-center gap-1.5 whitespace-nowrap overflow-hidden text-xs leading-4 text-text-3" data-testid="device-storage-own-status">
+                  <span class="h-2 w-2 shrink-0 rounded-full {OWN_SYNC_DOT[ownPhase]}" aria-hidden="true"></span>
+                  <span class="min-w-0 truncate {OWN_SYNC_TONE[ownPhase]}" data-testid="device-storage-own-sync" title={ownDetail}>{OWN_SYNC_LABEL[ownPhase]}</span>
+                </span>
+              {:else}
+                <span class="block min-h-4 text-xs leading-4">
+                  {@render connection(row.pubkey, sync)}
                 </span>
               {/if}
             </span>
             <span class="i-lucide-chevron-down mt-1 shrink-0 text-text-3 transition-transform {open[row.pubkey] ? 'rotate-180' : ''}" class:invisible={!report} aria-hidden="true"></span>
           </button>
+          {#if row.current && (ownPhase === 'pending' || ownPhase === 'error')}
+            <div class="flex items-center justify-between gap-2 pl-11 pr-3 pb-2.5 text-xs text-text-3">
+              <span class="min-w-0 truncate">{ownDetail}</span>
+              <button
+                type="button"
+                class="btn-ghost shrink-0 text-xs"
+                onclick={retrySync}
+                disabled={retryingSync}
+                data-testid="device-storage-retry-sync"
+              >{retryingSync ? 'Retrying…' : 'Retry'}</button>
+            </div>
+          {/if}
           {#if report && open[row.pubkey]}
-            {#if !row.current}
-              <div class="pl-11 pr-3 pb-2">
-                {@render connection(row.pubkey, sync)}
-              </div>
-            {/if}
             <div class="flex flex-wrap gap-x-3 gap-y-1 pl-11 pr-3 pb-2 text-xs text-text-3">
               <span>{formatBytes(report.held_bytes)} of {formatBytes(report.file_bytes)} offline</span>
               {#if !row.current}

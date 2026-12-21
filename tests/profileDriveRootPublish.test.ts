@@ -152,7 +152,7 @@ describe('profile Drive root durability before publish', () => {
     expect(order).toEqual(['upload', 'publish']);
     expect(shared.publish).toHaveBeenCalledTimes(1);
     const contribution = profileDriveProjection.contributionRoot(PROFILE_ID, 'main', appKeyPubkey)!;
-    expect(pushToBlossom).toHaveBeenCalledWith(contribution.hash, contribution.key, 'main');
+    expect(pushToBlossom).toHaveBeenCalledWith(contribution.hash, contribution.key, 'main', { localOnly: true });
     expect(toHex(contribution.hash)).not.toBe(toHex(root.hash));
   });
 
@@ -343,6 +343,26 @@ describe('profile Drive root durability before publish', () => {
     const published = profileDriveProjection.contributionRoot(PROFILE_ID, 'main', appKeyPubkey)!;
     expect(await tree.resolvePath(published, ['latest.txt'])).not.toBeNull();
     expect(uploads).toBe(3);
+  });
+
+  it('reports own Drive sync status on upload failure, supersedes cleanly, and recovers on success', async () => {
+    activateProfile();
+    const tree = new HashTree({ store: new MemoryStore() });
+    shared.tree = tree;
+    const root = await rootWithFile(tree, 'status.txt', 'hello');
+    const { get } = await import('svelte/store');
+    const { ownDriveSyncStatus } = await import('../src/lib/driveSyncStatus');
+    const { publishNostrIdentityDriveRootIfAvailable } = await import('../src/drive/profileDriveRootPublish');
+
+    shared.adapter = { pushToBlossom: vi.fn(async () => ({ pushed: 0, skipped: 0, failed: 1 })) };
+    await expect(publishNostrIdentityDriveRootIfAvailable('main', root)).resolves.toBe(false);
+    expect(get(ownDriveSyncStatus).phase).toBe('error');
+
+    // A superseded snapshot does not report an error once the current publish succeeds.
+    shared.adapter = { pushToBlossom: vi.fn(async () => ({ pushed: 1, skipped: 0, failed: 0 })) };
+    await expect(publishNostrIdentityDriveRootIfAvailable('main', root, { onlyIfCurrent: () => false })).resolves.toBe(false);
+    await expect(publishNostrIdentityDriveRootIfAvailable('main', root)).resolves.toBe(true);
+    expect(get(ownDriveSyncStatus).phase).toBe('up-to-date');
   });
 
 });

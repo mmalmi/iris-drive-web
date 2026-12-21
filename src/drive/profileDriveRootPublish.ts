@@ -7,6 +7,12 @@ import { getPublicKey, type Event } from 'nostr-tools';
 import type { NostrIdentitySession } from './deviceLink';
 import { getCurrentNostrIdentitySession, getSecretKey } from '../nostr';
 import { publishEvent } from '../lib/nostrPublish';
+import {
+  noteDriveSyncFailed,
+  noteDriveSyncStarted,
+  noteDriveSyncSucceeded,
+  noteDriveSyncSuperseded,
+} from '../lib/driveSyncStatus';
 import { profileDriveProjection } from './profileDriveProjection';
 import { heldRecoveryKeys, recoveryPhraseRecipients, rootWrapRecipients } from './recoveryRootKeys';
 import {
@@ -293,6 +299,7 @@ async function publishDriveRootNow(
   }
 
   const rootScopeId = options.rootScopeId ?? session.profileId;
+  const trackOwnSync = driveId === 'main' && rootScopeId === session.profileId;
   const share = rootScopeId !== session.profileId ? activeShareScope(rootScopeId) : null;
   if (rootScopeId !== session.profileId && (!share?.canWrite || driveId !== 'main')) return false;
   const projected = share ? { projection: null, activeAppKeyPubkeys: share.recipients, keyEpoch: share.epoch, recoveryPubkeys: [] } : projectSession(session);
@@ -306,137 +313,179 @@ async function publishDriveRootNow(
     return false;
   }
 
-  const previousContribution = profileDriveProjection.contributionRoot(
-    rootScopeId,
-    driveId,
-    appKeyPubkey,
-  );
-  const [{ getTree }, { prepareProfileDriveRootForPublish }] = await Promise.all([
-    import('../store'),
-    import('./profileDriveMutation'),
-  ]);
-  let publishRoot = driveId === 'trash' ? rootCid : await prepareProfileDriveRootForPublish(
-    getTree(),
-    rootCid,
-    previousContribution,
-  );
-  if (share && previousContribution) {
-    const { retainFileReturns } = await import('./fileReturnMarker');
-    publishRoot = await retainFileReturns(getTree(), publishRoot, previousContribution);
-  }
-  // A relay root is useful to another device only after its exact block graph
-  // is durable. Keep the registry dirty so its normal retry loop can try again
-  // instead of announcing an unreadable root.
-  const { getWorkerAdapter } = await import('../workerAdapter');
-  const adapter = getWorkerAdapter();
-  if (!adapter) {
-    console.warn('[driveRoot] Cannot publish Drive root before the worker adapter is ready');
-    return false;
-  }
-  let upload: Awaited<ReturnType<typeof adapter.pushToBlossom>>;
-  try {
-    upload = await adapter.pushToBlossom(publishRoot.hash, publishRoot.key, driveId);
-  } catch (error) {
-    console.warn('[driveRoot] Could not durably upload Drive root before publish:', error);
-    return false;
-  }
-  if (upload.failed > 0) {
-    console.warn(`[driveRoot] Refusing to publish Drive root with ${upload.failed} unavailable block(s)`);
-    return false;
-  }
+  if (trackOwnSync) noteDriveSyncStarted(rootScopeId);
+  let settledOwnSync = false;
+  const failOwnSync = (reason: 'upload' | 'send') => {
+    if (!trackOwnSync || settledOwnSync) return;
+    settledOwnSync = true;
+    noteDriveSyncFailed(rootScopeId, reason);
+  };
+  const supersedeOwnSync = () => {
+    if (!trackOwnSync || settledOwnSync) return;
+    settledOwnSync = true;
+    noteDriveSyncSuperseded(rootScopeId);
+  };
 
-  if (share && (options.confirmStored || share.rooms.length) && !upload.pushed && !upload.skipped) return false;
-  if (options.onlyIfCurrent && !await options.onlyIfCurrent()) return false;
-  if (share) {
-    refreshAcceptedShares();
-    const current = activeShareScope(rootScopeId);
-    if (!current?.canWrite || current.record.folder.access?.updated_at !== share.record.folder.access?.updated_at) {
-      return false;
-    }
-  }
-  if (driveId === 'trash' || (options.confirmStored && !share)) {
-    const current = getCurrentNostrIdentitySession();
-    if (current?.status !== 'active' || current.profileId !== rootScopeId || current.appKeyPubkey !== appKeyPubkey) return false;
-    const latest = projectSession(current);
-    if (!latest.projection?.active_facets[appKeyPubkey]?.capabilities?.can_write_roots
-      || JSON.stringify([latest.activeAppKeyPubkeys, latest.recoveryPubkeys, latest.keyEpoch])
-        !== JSON.stringify([projected.activeAppKeyPubkeys, projected.recoveryPubkeys, projected.keyEpoch])) return false;
-  }
-  const privateLink = share && !share.directWriters.includes(appKeyPubkey) ? share.editorLink : undefined;
-  const rawEvent = buildDriveRootEvent({
-    deviceSecretKey: secretKey,
-    rootScopeId,
-    driveId,
-    root: publishRoot,
-    dckGeneration: projected.keyEpoch,
-    appKeySeq: options.appKeySeq ?? nextDriveRootSequence(rootScopeId, driveId, appKeyPubkey),
-    publishedAt: nextDriveRootPublishedAt(rootScopeId, driveId, appKeyPubkey, options.publishedAt),
-    publishedAtMs: options.publishedAtMs,
-    authorizedAppKeyPubkeys: [...projected.activeAppKeyPubkeys, ...projected.recoveryPubkeys],
-    wrapForSigner: !privateLink,
-    observed: profileDriveProjection.observations(
+  try {
+    const previousContribution = profileDriveProjection.contributionRoot(
       rootScopeId,
       driveId,
-      new Set(share && !privateLink ? share.directWriters : writers),
-    ),
-  });
-
-  // Retain the just-signed contribution immediately. A forced logical rebuild
-  // (for example while approving another device) must not depend on the relay
-  // echo arriving before it can include the newest local write.
-  const retained = profileDriveProjection.add(
-    rawEvent,
-    parseDriveRootEventForDevice(rawEvent, secretKey, share?.linkKeys),
-  );
-  // The worker keeps a root it was handed and sends it when it can, so no
-  // relay is waited for. The hand-over itself is: this version counts as
-  // published only once the worker holds it. Until then it stays marked
-  // unpublished, and a page that is reloaded or closed in between publishes it
-  // again when it next opens. Counting it published too early brought the
-  // Drive back from relays without the last edits.
-  if (privateLink && share) {
-    const room = share.rooms.find(item => item.epoch === share.epoch);
-    if (!room) return false;
-    const [{ publishGuestHead }, { recipientEvidenceForAppKey }, { ownDisplayName }] = await Promise.all([
-      import('./guestRooms'),
-      import('./shareAdmin'),
-      import('./ownDisplayName'),
+      appKeyPubkey,
+    );
+    const [{ getTree }, { prepareProfileDriveRootForPublish }] = await Promise.all([
+      import('../store'),
+      import('./profileDriveMutation'),
     ]);
-    const contributorEvidence = recipientEvidenceForAppKey({
-      appKeySecretKey: secretKey,
-      profileId: session.profileId,
-      rosterOps: session.rosterOps ?? [],
-      displayName: await ownDisplayName(session),
-      acceptedAt: Math.floor(Date.now() / 1000),
-    });
-    await publishGuestHead(rootScopeId, room, privateLink, secretKey, rawEvent, {
-      folder: share.record.folder,
-      contributorEvidence,
-    });
-  } else {
-    const publishing = publishEvent(rawEvent);
-    if (options.confirmStored) {
-      if (!await heldForSending(publishing)) return false;
-      const { confirmRelayEvent } = await import('../nostr/directQuery');
-      if (!await confirmRelayEvent(rawEvent.id)) return false;
-    } else if (options.awaitRelay) {
-      await publishing;
-    } else if (!await heldForSending(publishing)) {
+    let publishRoot = driveId === 'trash' ? rootCid : await prepareProfileDriveRootForPublish(
+      getTree(),
+      rootCid,
+      previousContribution,
+    );
+    if (share && previousContribution) {
+      const { retainFileReturns } = await import('./fileReturnMarker');
+      publishRoot = await retainFileReturns(getTree(), publishRoot, previousContribution);
+    }
+    // A relay root is useful to another device only after its exact block graph
+    // is durable. Keep the registry dirty so its normal retry loop can try again
+    // instead of announcing an unreadable root. Upload only blocks stored locally
+    // on this device so sparse Drives never pull gigabytes of untouched remote files.
+    const { getWorkerAdapter } = await import('../workerAdapter');
+    const adapter = getWorkerAdapter();
+    if (!adapter) {
+      console.warn('[driveRoot] Cannot publish Drive root before the worker adapter is ready');
+      failOwnSync('upload');
       return false;
     }
+    let upload: Awaited<ReturnType<typeof adapter.pushToBlossom>>;
+    try {
+      upload = await adapter.pushToBlossom(publishRoot.hash, publishRoot.key, driveId, { localOnly: true });
+    } catch (error) {
+      console.warn('[driveRoot] Could not durably upload Drive root before publish:', error);
+      failOwnSync('upload');
+      return false;
+    }
+    if (upload.failed > 0) {
+      console.warn(`[driveRoot] Refusing to publish Drive root with ${upload.failed} unavailable block(s)`);
+      failOwnSync('upload');
+      return false;
+    }
+
+    if (share && (options.confirmStored || share.rooms.length) && !upload.pushed && !upload.skipped) return false;
+    if (options.onlyIfCurrent && !await options.onlyIfCurrent()) {
+      supersedeOwnSync();
+      return false;
+    }
+    if (share) {
+      refreshAcceptedShares();
+      const current = activeShareScope(rootScopeId);
+      if (!current?.canWrite || current.record.folder.access?.updated_at !== share.record.folder.access?.updated_at) {
+        return false;
+      }
+    }
+    if (driveId === 'trash' || (options.confirmStored && !share)) {
+      const current = getCurrentNostrIdentitySession();
+      if (current?.status !== 'active' || current.profileId !== rootScopeId || current.appKeyPubkey !== appKeyPubkey) {
+        supersedeOwnSync();
+        return false;
+      }
+      const latest = projectSession(current);
+      if (!latest.projection?.active_facets[appKeyPubkey]?.capabilities?.can_write_roots
+        || JSON.stringify([latest.activeAppKeyPubkeys, latest.recoveryPubkeys, latest.keyEpoch])
+          !== JSON.stringify([projected.activeAppKeyPubkeys, projected.recoveryPubkeys, projected.keyEpoch])) {
+        supersedeOwnSync();
+        return false;
+      }
+    }
+    const privateLink = share && !share.directWriters.includes(appKeyPubkey) ? share.editorLink : undefined;
+    const rawEvent = buildDriveRootEvent({
+      deviceSecretKey: secretKey,
+      rootScopeId,
+      driveId,
+      root: publishRoot,
+      dckGeneration: projected.keyEpoch,
+      appKeySeq: options.appKeySeq ?? nextDriveRootSequence(rootScopeId, driveId, appKeyPubkey),
+      publishedAt: nextDriveRootPublishedAt(rootScopeId, driveId, appKeyPubkey, options.publishedAt),
+      publishedAtMs: options.publishedAtMs,
+      authorizedAppKeyPubkeys: [...projected.activeAppKeyPubkeys, ...projected.recoveryPubkeys],
+      wrapForSigner: !privateLink,
+      observed: profileDriveProjection.observations(
+        rootScopeId,
+        driveId,
+        new Set(share && !privateLink ? share.directWriters : writers),
+      ),
+    });
+
+    // Retain the just-signed contribution immediately. A forced logical rebuild
+    // (for example while approving another device) must not depend on the relay
+    // echo arriving before it can include the newest local write.
+    const retained = profileDriveProjection.add(
+      rawEvent,
+      parseDriveRootEventForDevice(rawEvent, secretKey, share?.linkKeys),
+    );
+    // The worker keeps a root it was handed and sends it when it can, so no
+    // relay is waited for. The hand-over itself is: this version counts as
+    // published only once the worker holds it. Until then it stays marked
+    // unpublished, and a page that is reloaded or closed in between publishes it
+    // again when it next opens. Counting it published too early brought the
+    // Drive back from relays without the last edits.
+    if (privateLink && share) {
+      const room = share.rooms.find(item => item.epoch === share.epoch);
+      if (!room) return false;
+      const [{ publishGuestHead }, { recipientEvidenceForAppKey }, { ownDisplayName }] = await Promise.all([
+        import('./guestRooms'),
+        import('./shareAdmin'),
+        import('./ownDisplayName'),
+      ]);
+      const contributorEvidence = recipientEvidenceForAppKey({
+        appKeySecretKey: secretKey,
+        profileId: session.profileId,
+        rosterOps: session.rosterOps ?? [],
+        displayName: await ownDisplayName(session),
+        acceptedAt: Math.floor(Date.now() / 1000),
+      });
+      await publishGuestHead(rootScopeId, room, privateLink, secretKey, rawEvent, {
+        folder: share.record.folder,
+        contributorEvidence,
+      });
+    } else {
+      const publishing = publishEvent(rawEvent);
+      if (options.confirmStored) {
+        if (!await heldForSending(publishing)) {
+          failOwnSync('send');
+          return false;
+        }
+        const { confirmRelayEvent } = await import('../nostr/directQuery');
+        if (!await confirmRelayEvent(rawEvent.id)) {
+          failOwnSync('send');
+          return false;
+        }
+      } else if (options.awaitRelay) {
+        await publishing;
+      } else if (!await heldForSending(publishing)) {
+        failOwnSync('send');
+        return false;
+      }
+    }
+    if (trackOwnSync) {
+      settledOwnSync = true;
+      noteDriveSyncSucceeded(rootScopeId, rootCid.hash);
+    }
+    if (retained) {
+      // Run after this publish resolves so TreeRootRegistry can mark its local
+      // record clean before the resolver replaces it with the merged view.
+      globalThis.setTimeout(() => {
+        void import('../stores/treeRootResolver')
+          .then(({ rebuildRetainedDriveRootProjection }) => {
+            rebuildRetainedDriveRootProjection(`${rootScopeId}/${driveId}`);
+          })
+          .catch((error) => {
+            console.warn('[driveRoot] Could not rebuild the retained local Drive projection:', error);
+          });
+      }, 0);
+    }
+    return true;
+  } catch (error) {
+    failOwnSync('send');
+    throw error;
   }
-  if (retained) {
-    // Run after this publish resolves so TreeRootRegistry can mark its local
-    // record clean before the resolver replaces it with the merged view.
-    globalThis.setTimeout(() => {
-      void import('../stores/treeRootResolver')
-        .then(({ rebuildRetainedDriveRootProjection }) => {
-          rebuildRetainedDriveRootProjection(`${rootScopeId}/${driveId}`);
-        })
-        .catch((error) => {
-          console.warn('[driveRoot] Could not rebuild the retained local Drive projection:', error);
-        });
-    }, 0);
-  }
-  return true;
 }

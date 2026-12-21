@@ -106,12 +106,19 @@ export function uploadOnceFetch(realFetch: typeof fetch, uploads: ConfirmedUploa
 
   return async (input, init) => {
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
-    if (method !== 'PUT' && method !== 'DELETE') return realFetch(input, init);
+    if (method !== 'PUT' && method !== 'DELETE' && method !== 'HEAD') return realFetch(input, init);
     let url: URL;
     try {
       url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
     } catch {
       return realFetch(input, init);
+    }
+
+    if (method === 'HEAD') {
+      const checked = /^(.*)\/([0-9a-f]{64})\.bin$/.exec(url.pathname);
+      const response = await realFetch(input, init);
+      if (checked && response.ok) uploads.add(url.origin + checked[1], checked[2]);
+      return response;
     }
 
     if (method === 'DELETE') {
