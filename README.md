@@ -4,6 +4,7 @@ Content-addressed file sync on Nostr.
 
 Source: <https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/iris-drive-web>
 Live: <https://drive.iris.to/>
+Spec: [Hashtree specification](https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/hashtree-spec) ([GitHub](https://github.com/mmalmi/hashtree-spec))
 
 ## Features
 
@@ -20,7 +21,10 @@ Routes use `/#/{npub}/{treeName}/{path...}` where treeName is URL-encoded (e.g. 
 
 ## Iris Drive Protocol
 
-The web shell keeps compatibility with native `iris-drive` protocol state:
+The web shell implements the [Hashtree specification](https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/hashtree-spec)
+(including [causal multi-writer merge](https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/hashtree-spec/specs/multi-writer-merge.md);
+see also the [private sharing](https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/hashtree-spec/specs/private-sharing.md)
+draft) and keeps compatibility with native `iris-drive` protocol state:
 
 - IrisProfile UUID root scopes and AppKey/AppActor root events.
 - Signed IrisProfile roster op logs, key epochs, tombstones, and missing-wrap states.
