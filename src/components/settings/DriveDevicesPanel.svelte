@@ -151,7 +151,7 @@
             <div class="flex min-w-0 flex-1 items-start gap-2.5">
               <span
                 class="mt-1.5 h-2 w-2 shrink-0 rounded-full {isOnline ? 'bg-success' : 'bg-text-3 opacity-50'}"
-                aria-label={isOnline ? 'Connected' : 'Not connected'}
+                aria-label={isOnline ? 'Online' : 'Offline'}
                 title={key.current ? ownDetail : CONNECTION_DETAIL[conn]}
                 data-device-status={isOnline ? 'online' : 'offline'}
                 data-testid="user-key-status"
