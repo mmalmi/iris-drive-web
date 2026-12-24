@@ -77,6 +77,16 @@
     onExit(at);
   }
 
+  /** Closing on the finger's release leaves its click to whatever lies beneath, which would present again. */
+  function dropComingClick(): void {
+    const drop = (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    document.addEventListener('click', drop, { capture: true, once: true });
+    setTimeout(() => document.removeEventListener('click', drop, true), 400);
+  }
+
   function wake(): void {
     controls = true;
     if (hideTimer) clearTimeout(hideTimer);
@@ -143,13 +153,17 @@
       if (event.clientX < window.innerWidth / 3) previous();
       else next();
     }
+    if (exited) dropComingClick();
   }
 
   function onExitPointerUp(event: PointerEvent): void {
     // A browser can suppress the compatibility click after a swipe. End on
     // the touch release too; exit() also makes a later click harmless.
     if (event.pointerType === 'mouse' || !touch) return;
-    if (Math.hypot(event.clientX - touch.x, event.clientY - touch.y) < 12) exit();
+    if (Math.hypot(event.clientX - touch.x, event.clientY - touch.y) < 12) {
+      exit();
+      dropComingClick();
+    }
   }
 
   onMount(() => {
