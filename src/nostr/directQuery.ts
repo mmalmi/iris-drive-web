@@ -1,5 +1,5 @@
 /**
- * One-off lookups sent straight to relays, on short-lived connections of their own.
+ * One-off lookups sent straight to relays, next to the worker's own connections.
  *
  * The worker checks and stores every incoming event one at a time and hands
  * nothing over out of turn: while it works through a long run of events (a first
@@ -10,80 +10,88 @@
  * answers first is shown first. The worker still receives the same events for
  * storage and live updates.
  *
- * Stored matches only: each connection closes when the relay has sent what it has.
+ * Stored matches only: each request ends when the relay has sent what it has.
+ * Lookups share one connection per relay, which closes when it is no longer used.
  */
 import { get } from 'svelte/store';
-import { matchFilters, type Event, type Filter } from 'nostr-tools';
-import { verifyEvent, warmupVerifier } from 'nostr-pubsub/verify';
-
-void warmupVerifier();
+import type { Event, Filter } from 'nostr-tools';
+import { NostrRuntime, type RuntimeSubscription } from 'nostr-pubsub';
+import { warmupVerifier } from 'nostr-pubsub/verify';
 import { getEffectiveNostrRelays } from '../lib/runtimeNetwork';
 import { settingsStore, waitForSettingsLoaded } from '../stores/settings';
 
-let queryCounter = 0;
+void warmupVerifier();
 
-/** Whether an event is an answer to what was asked: a relay is not trusted to send only matches. */
-export function answers(filters: Filter[], event: Event): boolean {
-  try {
-    return matchFilters(filters.map(({ limit: _limit, ...rest }) => rest), event);
-  } catch {
-    return false;
-  }
-}
+/** Longer than any lookup, so on a slow network a lookup has all its time to connect. */
+const CONNECT_MS = 10_000;
 
-/** Returns a function that ends the lookup. */
+/**
+ * Relays are not trusted: the runtime drops every event whose id, signature or
+ * filter does not match before this code sees it.
+ */
+const runtime = new NostrRuntime({
+  // Nothing is kept or read back here: that is the worker's job.
+  store: {
+    query: async () => [],
+    put: async () => {},
+    delete: async () => {},
+    listPending: async () => [],
+    putPending: async () => {},
+    deletePending: async () => {},
+  },
+  batchWindowMs: 0, // requests are not merged, so there is nothing to wait for
+  maxFiltersPerBatch: 1_000, // a question about hundreds of people goes out whole
+  maxFilterBytesPerBatch: 1_000_000,
+  historyTimeoutMs: CONNECT_MS,
+  transientIdleTimeoutMs: CONNECT_MS, // not shorter, or a connection still being made is left open
+  maxReconnectDelayMs: 1, // the next lookup tries again, also right after a failure
+  onError: (error) => console.warn('Relay lookup:', error),
+});
+
+/** Returns a function that ends the lookup. `onDone` runs once every relay has answered or the time is up. */
 export function queryRelaysDirectly(
   relays: readonly string[],
   filters: Filter[],
   onEvent: (event: Event) => void,
   listenMs: number,
+  onDone?: () => void,
 ): () => void {
-  const sockets = new Set<WebSocket>();
   const seen = new Set<string>();
+  const waiting = new Set<RuntimeSubscription>();
   let stopped = false;
 
   const stop = () => {
     if (stopped) return;
     stopped = true;
     clearTimeout(timer);
-    for (const socket of sockets) socket.close();
-    sockets.clear();
+    for (const subscription of waiting) subscription.close();
+    onDone?.();
   };
   const timer = setTimeout(stop, listenMs);
 
-  for (const relay of relays) {
-    let socket: WebSocket;
-    try {
-      socket = new WebSocket(relay);
-    } catch {
-      continue;
-    }
-    const id = `direct-${++queryCounter}`;
-    sockets.add(socket);
-    socket.onopen = () => socket.send(JSON.stringify(['REQ', id, ...filters]));
-    socket.onmessage = (message) => {
-      let frame: unknown;
-      try {
-        frame = JSON.parse(String(message.data));
-      } catch {
-        return;
-      }
-      if (!Array.isArray(frame) || frame[1] !== id) return;
-      if (frame[0] === 'EOSE' || frame[0] === 'CLOSED') {
-        socket.close();
-        return;
-      }
-      const event = frame[0] === 'EVENT' ? frame[2] as Event : null;
-      if (!event || typeof event.id !== 'string' || seen.has(event.id) || !answers(filters, event)) return;
-      // The worker checks what it relays; here that is this code's job.
-      if (!stopped && verifyEvent(event)) {
+  // One request per relay, so that each ends when its own relay has answered:
+  // relays allow few open requests, and a slow relay must not hold those of the others.
+  for (const relay of filters.length > 0 ? new Set(relays) : []) {
+    const subscription = runtime.subscribe(filters, {
+      onEvent: (event) => {
         seen.add(event.id);
-        onEvent(event);
-      }
-    };
-    socket.onclose = () => sockets.delete(socket);
-    socket.onerror = () => socket.close();
+        onEvent({ ...event }); // the runtime's own copy is read-only
+      },
+      onEose: () => {
+        subscription.close();
+        waiting.delete(subscription);
+        if (waiting.size === 0) stop();
+      },
+    }, {
+      relays: [relay],
+      isolated: true,
+      cache: 'network-only',
+      persist: 'background',
+      beforeParse: ({ id }) => !seen.has(id),
+    });
+    waiting.add(subscription);
   }
+  if (waiting.size === 0) stop();
   return stop;
 }
 
