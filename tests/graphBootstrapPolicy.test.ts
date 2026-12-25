@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { DEFAULT_PUBLIC_RELAYS, RETIRED_PUBLIC_RELAYS } from '@iris/hashtree-app/defaultRelays';
+import { DEFAULT_PUBLIC_RELAYS, EARLIER_PUBLIC_RELAY_LISTS, RETIRED_PUBLIC_RELAYS } from '@iris/hashtree-app/defaultRelays';
 import { allowsPublicGraphBootstrap, getFipsBootstrapOptions } from '../src/lib/graphBootstrapPolicy';
 
 describe('public graph bootstrap relay policy', () => {
@@ -19,6 +19,15 @@ describe('public graph bootstrap relay policy', () => {
     expect(allowsPublicGraphBootstrap([...savedBeforeRetirement, 'wss://relay.example'])).toBe(false);
     expect(allowsPublicGraphBootstrap(savedBeforeRetirement.filter(relay => relay !== 'wss://relay.ditto.pub')))
       .toBe(false);
+  });
+
+  test('still recognises a saved copy of an earlier shipped set', () => {
+    expect(EARLIER_PUBLIC_RELAY_LISTS.length).toBeGreaterThan(0);
+    for (const earlier of EARLIER_PUBLIC_RELAY_LISTS) {
+      expect(allowsPublicGraphBootstrap(earlier)).toBe(true);
+      expect(allowsPublicGraphBootstrap([...earlier, 'wss://custom.example'])).toBe(false);
+      expect(allowsPublicGraphBootstrap(earlier.slice(1))).toBe(false);
+    }
   });
 
   test('allows only the exact shipped public set, independent of order and duplicates', () => {
