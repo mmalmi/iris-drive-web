@@ -776,7 +776,7 @@
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div
               class:folder-tile={grid && isFolder}
-              class:flex-col={grid && audio}
+              class:audio-tile={grid && audio}
               class="group relative flex items-center {grid ? 'rounded-xl' : 'border-b border-surface-2 sm:grid sm:grid-cols-[minmax(0,1fr)_var(--folder-actions-width)]'} {checked ? 'bg-accent/20 hover:bg-accent/25' : menuOpen ? 'bg-surface-2/70' : `hover:bg-surface-2/50 ${grid ? 'bg-surface-1' : ''}`} {cursor === entry.name && !checked ? 'ring-2 ring-inset ring-accent' : ''} {recentlyChanged.has(entry.name) && !checked ? 'animate-pulse-live' : ''} {dragging?.items.has(entry.name) ? 'opacity-50' : ''} {dropTargetDir === entry.name ? 'bg-accent/20 ring-2 ring-inset ring-accent' : ''}"
               data-testid="file-row"
               data-entry-name={entry.name}

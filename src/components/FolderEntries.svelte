@@ -52,6 +52,9 @@
     gap: 0.55rem;
   }
   .tile-grid > :global(div > a > span:nth-child(2)) { padding-inline-end: 1.75rem; }
+  /* The audio preview is a separate button below the link. Match the other tiles' gap. */
+  .tile-grid > :global(.audio-tile) { flex-direction: column; }
+  .tile-grid > :global(.audio-tile > a) { min-height: 0; padding-bottom: 0.55rem; }
   .tile-grid > :global(div > input) { top: 1.375rem; left: 0.125rem; }
   .tile-grid > :global(div > button[aria-haspopup]) { position: absolute; top: 0.375rem; right: 0.25rem; margin: 0; opacity: 1; }
   @media (max-width: 639px) {

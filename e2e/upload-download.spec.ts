@@ -61,6 +61,9 @@ test('play audio in the list, switch to grid and keep listening across folders',
   await expect(seek).toHaveValue('1');
   await expect(audio).toHaveJSProperty('currentTime', 1);
   await page.getByRole('button', { name: 'Grid view' }).click();
+  const tile = await row.boundingBox();
+  const notes = await fileRow(page, '02 Notes.txt').boundingBox();
+  expect(tile!.height).toBeCloseTo(notes!.height, 0);
   await row.getByRole('button', { name: 'Play ' + first.name }).press('Space');
   await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeGreaterThan(1);
   await expect(row.getByRole('checkbox')).not.toBeChecked();
