@@ -9,6 +9,8 @@ import {
 } from './test-utils.js';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, type Event } from 'nostr-tools';
 import { privateKeyFromSeedWords } from 'nostr-tools/nip06';
+import type { AddressInfo } from 'node:net';
+import { WebSocketServer } from 'ws';
 import type { NostrIdentityKeyPurpose } from '../src/drive/protocolTypes';
 import {
   seedRecoverableProfile,
@@ -190,6 +192,36 @@ test.describe('Users Page recovery login', () => {
         expect(await targetPage.evaluate(() => Object.values(localStorage).some(value => value.includes('signer.test')))).toBe(false);
       },
     });
+  });
+
+  test('asks to try again, and keeps the words, when no server answers', async ({ page, relayUrl }) => {
+    const profile = await seedRecoverableProfile(relayUrl, privateKeyFromSeedWords(SEED_WORDS), 'recovery_phrase');
+    // Takes the question and never answers it.
+    const silent = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    try {
+      await new Promise((resolve) => silent.once('listening', resolve));
+      const silentUrl = `ws://127.0.0.1:${(silent.address() as AddressInfo).port}`;
+      await prepareRecoveryPage(page, relayUrl);
+      await page.getByRole('button', { name: 'Recovery phrase' }).click();
+      await page.getByLabel('Recovery phrase').fill(SEED_WORDS);
+      const unreachable = page.getByText('Could not reach Drive to look for your files. Check your connection and try again.');
+
+      // The second address has nobody listening at all.
+      for (const url of [silentUrl, 'ws://127.0.0.1:9']) {
+        await useLocalRelay(page, url);
+        await page.getByRole('button', { name: 'Continue' }).click();
+        await expect(unreachable).toBeVisible({ timeout: 30000 });
+        await expect(page).toHaveURL(/#\/users\/existing/);
+        await expect(page.getByLabel('Recovery phrase')).toHaveValue(SEED_WORDS);
+      }
+
+      await useLocalRelay(page, relayUrl);
+      await page.getByRole('button', { name: 'Continue' }).click();
+      await assertRecovered(page, profile);
+    } finally {
+      for (const client of silent.clients) client.terminate();
+      silent.close();
+    }
   });
 
   test('offers Create new when Browser extension has no Drive user', async ({ page, relayUrl }) => {

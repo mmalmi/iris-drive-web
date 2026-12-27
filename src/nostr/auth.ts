@@ -28,6 +28,7 @@ import {
 import type { Filter } from 'nostr-tools';
 import { nostr, createNsecSigner, createExtensionSigner, getNostrRelayUrls } from './client';
 import { nostrStore } from './store';
+import { askDriveServers, DRIVE_UNREACHABLE_MESSAGE } from './driveServerAnswers';
 import { initHashtreeBackend, getWorkerAdapter, waitForWorkerAdapter, backendStartedWith } from '../lib/workerInit';
 import {
   accountsStore,
@@ -2103,17 +2104,13 @@ async function discoverRecoverableNostrIdentityRoster(
   if (!signerPubkey) throw new Error('Recovery signer pubkey is invalid');
 
   const candidateProfileIds = await fetchNostrIdentityIdsSelfReferencedByPubkey(signerPubkey, timeoutMs);
-  const recoverable: Array<{ profileId: NostrIdentityId; rosterOps: SignedNostrIdentityRosterOp[] }> = [];
-
+  const recoverable: RecoverableNostrIdentityRoster[] = [];
   for (const profileId of candidateProfileIds) {
     const fetchedOps = await fetchNostrIdentityRosterOps(profileId, timeoutMs);
-    for (const component of partitionRosterOpsByBootstrap(profileId, fetchedOps)) {
-      const projection = projectNostrIdentityRoster(profileId, component);
-      const capabilities = projection.active_facets[signerPubkey]?.capabilities;
-      if (capabilities?.can_admin_profile || capabilities?.can_recover_app_keys) {
-        recoverable.push({ profileId, rosterOps: component });
-      }
-    }
+    recoverable.push(...recoverableRosters(profileId, signerPubkey, fetchedOps));
+  }
+  if (recoverable.length === 0) {
+    recoverable.push(...await askServersForRecoverableRosters(signerPubkey, candidateProfileIds, timeoutMs));
   }
 
   if (recoverable.length === 0) {
@@ -2121,6 +2118,75 @@ async function discoverRecoverableNostrIdentityRoster(
   }
 
   return recoverable.sort((left, right) => latestRosterTimestamp(right.rosterOps) - latestRosterTimestamp(left.rosterOps))[0];
+}
+
+interface RecoverableNostrIdentityRoster {
+  profileId: NostrIdentityId;
+  rosterOps: SignedNostrIdentityRosterOp[];
+}
+
+function recoverableRosters(
+  profileId: NostrIdentityId,
+  signerPubkey: string,
+  rosterOps: SignedNostrIdentityRosterOp[],
+): RecoverableNostrIdentityRoster[] {
+  return partitionRosterOpsByBootstrap(profileId, rosterOps)
+    .filter((component) => {
+      const capabilities = projectNostrIdentityRoster(profileId, component).active_facets[signerPubkey]?.capabilities;
+      return capabilities?.can_admin_profile || capabilities?.can_recover_app_keys;
+    })
+    .map((component) => ({ profileId, rosterOps: component }));
+}
+
+/**
+ * The subscriptions showed no account. "Not found" leads people to make a new,
+ * empty Drive, so ask each server itself first, and fail with
+ * `DRIVE_UNREACHABLE_MESSAGE` unless most of them answered.
+ */
+async function askServersForRecoverableRosters(
+  signerPubkey: string,
+  knownProfileIds: NostrIdentityId[],
+  timeoutMs: number,
+): Promise<RecoverableNostrIdentityRoster[]> {
+  const profileIds = new Set(knownProfileIds);
+  let mostAnswered = true;
+  if (profileIds.size === 0) {
+    const asked = await askDriveServers([selfReferenceFilter(signerPubkey)], timeoutMs);
+    mostAnswered = asked.mostAnswered;
+    for (const event of asked.events) {
+      const profileId = selfReferencedNostrIdentityId(event, signerPubkey);
+      if (profileId) profileIds.add(profileId);
+    }
+  }
+  if (profileIds.size > 0) {
+    const rosterFilter: Filter = { kinds: [KIND_NOSTR_IDENTITY_ROSTER_OP], '#i': [...profileIds] };
+    const asked = await askDriveServers([rosterFilter], timeoutMs);
+    const rosterOps = asked.events.flatMap((event) => {
+      try {
+        return [parseNostrIdentityRosterOpEvent(event)];
+      } catch {
+        return []; // Unrelated events cannot describe an account.
+      }
+    });
+    const found = [...profileIds].flatMap((profileId) => recoverableRosters(
+      profileId,
+      signerPubkey,
+      rosterOps.filter((op) => op.content.profile_id === profileId),
+    ));
+    if (found.length > 0) return found;
+    mostAnswered &&= asked.mostAnswered;
+  }
+  if (!mostAnswered) throw new Error(DRIVE_UNREACHABLE_MESSAGE);
+  return [];
+}
+
+function selfReferenceFilter(pubkey: string): Filter {
+  return {
+    authors: [pubkey],
+    kinds: [KIND_NOSTR_IDENTITY_ROSTER_OP, KIND_NOSTR_IDENTITY_FACET_ACCEPTANCE],
+    '#p': [pubkey],
+    limit: 500,
+  };
 }
 
 async function fetchNostrIdentityIdsSelfReferencedByPubkey(
@@ -2139,13 +2205,7 @@ async function fetchNostrIdentityIdsSelfReferencedByPubkey(
       sub.stop();
       resolve();
     };
-    const filter: Filter = {
-      authors: [pubkey],
-      kinds: [KIND_NOSTR_IDENTITY_ROSTER_OP, KIND_NOSTR_IDENTITY_FACET_ACCEPTANCE],
-      '#p': [pubkey],
-      limit: 500,
-    };
-    const sub = nostr.subscribe(filter, {
+    const sub = nostr.subscribe(selfReferenceFilter(pubkey), {
       closeAfterHistory: true,
     });
     const timer = setTimeout(finish, timeoutMs);
