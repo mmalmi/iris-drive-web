@@ -47,10 +47,14 @@ test('play audio in the list, switch to grid and keep listening across folders',
   expect(await audio.evaluate((el: HTMLAudioElement) => el.currentSrc.startsWith(location.origin + '/htree/nhash1'))).toBe(true);
   await expect(page).toHaveURL(folder);
   await expect(row.getByRole('checkbox')).not.toBeChecked();
-  await player.getByRole('button', { name: 'Mute', exact: true }).click();
+  const volume = player.getByRole('slider', { name: 'Volume' });
+  await volume.fill('35');
+  await expect(audio).toHaveJSProperty('volume', 0.35);
+  await volume.fill('0');
   await expect(audio).toHaveJSProperty('muted', true);
   await player.getByRole('button', { name: 'Unmute' }).click();
   await expect(audio).toHaveJSProperty('muted', false);
+  await expect(volume).toHaveValue('35');
   await page.screenshot({ path: testInfo.outputPath('audio-list.png') });
   await player.getByRole('button', { name: 'Pause', exact: true }).click();
   await expect(audio).toHaveJSProperty('paused', true);
@@ -60,12 +64,21 @@ test('play audio in the list, switch to grid and keep listening across folders',
   await seek.press('ArrowRight');
   await expect(seek).toHaveValue('1');
   await expect(audio).toHaveJSProperty('currentTime', 1);
+  // Preview a new time without starting a stream for every point dragged over.
+  const bar = (await seek.boundingBox())!;
+  await page.mouse.move(bar.x + bar.width / 4, bar.y + bar.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(bar.x + bar.width / 2, bar.y + bar.height / 2);
+  await expect(player.getByText('0:30', { exact: true })).toBeVisible();
+  await expect(audio).toHaveJSProperty('currentTime', 1);
+  await page.mouse.up();
+  await expect(audio).toHaveJSProperty('currentTime', 30);
   await page.getByRole('button', { name: 'Grid view' }).click();
   const tile = await row.boundingBox();
   const notes = await fileRow(page, '02 Notes.txt').boundingBox();
   expect(tile!.height).toBeCloseTo(notes!.height, 0);
   await row.getByRole('button', { name: 'Play ' + first.name }).press('Space');
-  await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeGreaterThan(1);
+  await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeGreaterThan(30);
   await expect(row.getByRole('checkbox')).not.toBeChecked();
   await fileRow(page, 'Archive.mp3').getByRole('link').dblclick();
   await expect(page.getByTestId('empty-folder')).toBeVisible();

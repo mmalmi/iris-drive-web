@@ -51,12 +51,37 @@
   import { getNhashFileUrl } from '../lib/mediaUrl';
   import { ensureMediaStreamingReady, isMediaStreamingSetup } from '../lib/mediaStreamingSetup';
   import { formatDuration } from '../utils/format';
+  import AudioSlider from './AudioSlider.svelte';
 
   let audio: HTMLAudioElement | undefined = $state();
   let time = $state(0);
   let duration = $state(0);
   let ready = $state.raw<TreeEntry | null>(null);
   let muted = $state(false);
+  let volume = $state(1);
+
+  // Keep the last audible level for Unmute, including when dragged to zero.
+  function setVolume(percent: number) {
+    muted = percent === 0;
+    if (!muted) volume = percent / 100;
+  }
+
+  // Adapt Iris Audio's Media Session actions. Let the browser handle play,
+  // pause and seeking without putting private filenames in system metadata.
+  $effect(() => {
+    const session = navigator.mediaSession;
+    if (!session || !current) return;
+    const actions = ['previoustrack', 'nexttrack'] as const;
+    const position = index;
+    function bind(action: typeof actions[number], handler: MediaSessionActionHandler | null) {
+      try { session.setActionHandler(action, handler); } catch { /* Unsupported action. */ }
+    }
+    actions.forEach(action => {
+      const target = position + (action === 'previoustrack' ? -1 : 1);
+      bind(action, tracks[target] ? () => start(target) : null);
+    });
+    return () => actions.forEach(action => bind(action, null));
+  });
 
   function fail() {
     paused = true;
@@ -114,6 +139,15 @@
   </svg>
 {/snippet}
 
+{#snippet skipIcon(back: boolean)}
+  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+    <g transform={back ? 'translate(24 0) scale(-1 1)' : undefined}>
+      <path d="M4 5a1 1 0 0 1 1.53-.85l11 7a1 1 0 0 1 0 1.7l-11 7A1 1 0 0 1 4 19Z" />
+      <rect x="17" y="4" width="3" height="16" rx="1" />
+    </g>
+  </svg>
+{/snippet}
+
 {#snippet audioButton(entry: TreeEntry, entries: TreeEntry[], grid: boolean)}
   {@const active = isCurrent(entry)}
   {@const playing = active && !paused}
@@ -136,14 +170,15 @@
     <audio
       bind:this={audio}
       bind:muted
+      bind:volume
       ontimeupdate={e => { time = e.currentTarget.currentTime; }}
       ondurationchange={e => { duration = Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0; }}
-      onplay={() => { paused = false; }}
+      onplay={e => { if (!e.currentTarget.paused) paused = false; }}
       onpause={e => { if (ready && e.currentTarget.paused) paused = true; }}
       onended={() => { if (tracks[index + 1]) start(index + 1); else paused = true; }}
       onerror={() => { if (audio?.error) fail(); }}
     ></audio>
-    <div class="min-w-0 flex items-center gap-3">
+    <div class="track min-w-0 flex items-center gap-3">
       <span class="hidden sm:flex shrink-0 items-center justify-center w-10 h-10 rounded-lg bg-accent/15 text-accent">
         <span class="i-lucide-music text-xl"></span>
       </span>
@@ -156,10 +191,10 @@
         {/if}
       </div>
     </div>
-    <div class="flex items-center gap-1">
+    <div class="controls flex-center gap-2">
       {#if tracks.length > 1}
         <button class="btn-circle hover:bg-surface-2" title="Previous track" aria-label="Previous track" disabled={!index} onclick={() => start(index - 1)}>
-          <span class="i-lucide-skip-back text-lg"></span>
+          {@render skipIcon(true)}
         </button>
       {/if}
       <button class="btn-circle bg-accent text-white hover:bg-accent/90" title={paused ? 'Play' : 'Pause'} aria-label={paused ? 'Play' : 'Pause'} onclick={toggle}>
@@ -167,22 +202,25 @@
       </button>
       {#if tracks.length > 1}
         <button class="btn-circle hover:bg-surface-2" title="Next track" aria-label="Next track" disabled={!tracks[index + 1]} onclick={() => start(index + 1)}>
-          <span class="i-lucide-skip-forward text-lg"></span>
+          {@render skipIcon(false)}
         </button>
       {/if}
     </div>
     <div class="timeline flex items-center gap-2 min-w-0 text-xs tabular-nums text-text-2">
       <span>{formatDuration(time)}</span>
-      <input type="range" class="flex-1 min-w-0 m-0 h-6 cursor-pointer accent-accent" aria-label="Seek"
-        min="0" max={duration} step="1" value={Math.floor(time)} disabled={!duration}
-        aria-valuetext={formatDuration(time) + ' of ' + formatDuration(duration)}
-        oninput={e => { if (audio) audio.currentTime = time = e.currentTarget.valueAsNumber; }} />
+      {#key current}
+        <AudioSlider label="Seek" value={Math.floor(time)} max={duration}
+          onChange={value => { if (audio) audio.currentTime = time = value; }} />
+      {/key}
       <span>{duration ? formatDuration(duration) : '–:––'}</span>
     </div>
-    <div class="flex items-center text-text-2">
+    <div class="tools flex items-center justify-end text-text-2">
       <button class="btn-circle hidden! sm:flex! hover:bg-surface-2" title={muted ? 'Unmute' : 'Mute'} aria-label={muted ? 'Unmute' : 'Mute'} onclick={() => { muted = !muted; }}>
-        <span class="{muted ? 'i-lucide-volume-x' : 'i-lucide-volume-2'} text-lg"></span>
+        <span class="{muted ? 'i-lucide-volume-x' : volume < 0.45 ? 'i-lucide-volume-1' : 'i-lucide-volume-2'} text-lg"></span>
       </button>
+      <div class="hidden lg:flex flex-1 max-w-24 mr-3">
+        <AudioSlider label="Volume" value={muted ? 0 : Math.round(volume * 100)} max={100} onChange={setVolume} />
+      </div>
       <button class="btn-circle hover:bg-surface-2" title="Close player" aria-label="Close player" onclick={closePlayer}>
         <span class="i-lucide-x text-lg"></span>
       </button>
@@ -194,17 +232,23 @@
   .player {
     display: grid;
     border-top: 1px solid rgb(var(--surface-2));
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 2fr) auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr);
+    grid-template-areas: 'track controls tools' 'track timeline tools';
     align-items: center;
-    gap: 1rem;
-    padding: 0.75rem 1rem;
+    gap: 0.125rem 1rem;
+    padding: 0.625rem 1rem 0.375rem;
   }
+  .track { grid-area: track; }
+  .controls { grid-area: controls; }
+  .timeline { grid-area: timeline; }
+  .tools { grid-area: tools; }
   @media (max-width: 639px) {
     .player {
       grid-template-columns: minmax(0, 1fr) auto auto;
+      grid-template-areas: 'track controls tools' 'timeline timeline timeline';
       gap: 0.25rem;
       padding: 0.625rem 0.75rem 0.375rem;
     }
-    .timeline { grid-column: 1 / -1; grid-row: 2; }
+    .controls { gap: 0.25rem; }
   }
 </style>
