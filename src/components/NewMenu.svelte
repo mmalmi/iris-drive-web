@@ -196,7 +196,7 @@
       bind:this={fabButton}
       type="button"
       class="sm:hidden fixed z-30 flex h-14 items-center justify-center gap-2 px-4 rounded-2xl bg-accent text-white shadow-lg shadow-black/25 transition-transform active:scale-95"
-      style="right: calc(1rem + env(safe-area-inset-right)); bottom: calc(1.25rem + var(--drive-tabs-height, 0px) + env(safe-area-inset-bottom));"
+      style="right: calc(1rem + env(safe-area-inset-right)); bottom: calc(1.25rem + var(--drive-bottom-height, 0px) + env(safe-area-inset-bottom));"
       title="New"
       aria-label="New"
       {...trigger}

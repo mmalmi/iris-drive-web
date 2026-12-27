@@ -4,23 +4,25 @@
   import { isPhotoName, isVideoName } from '../lib/photos';
   import AccessBadge from './AccessBadge.svelte';
   import GridThumbnail from './GridThumbnail.svelte';
-  import type { DocumentKind } from '../lib/documentNames';
+  import { fileIcon } from '../lib/fileIcon';
+  import type { DocumentKindInfo } from '../lib/documentNames';
   import RowDetails from './RowDetails.svelte';
 
   interface Props {
     entry: TreeEntry;
     title: string;
-    icon: string;
     isFolder: boolean;
+    audio: boolean;
     checked: boolean;
     access?: ItemAccess | null;
     detailsId?: string;
-    documentKind: DocumentKind | null;
+    documentInfo: DocumentKindInfo | null;
     grid: boolean;
     mediaReady: boolean;
   }
 
-  let { entry, title, icon, isFolder, checked, access, detailsId, grid, mediaReady, documentKind }: Props = $props();
+  let { entry, title, isFolder, audio, checked, access, detailsId, grid, mediaReady, documentInfo }: Props = $props();
+  let icon = $derived(documentInfo?.icon ?? (isFolder ? 'i-lucide-folder text-warning' : audio ? 'i-lucide-music' : fileIcon(entry.name)));
 </script>
 
 <span class="shrink-0 w-5 h-5 inline-grid place-items-center" aria-hidden="true">
@@ -46,11 +48,11 @@
     <RowDetails {entry} part="line" id={detailsId} />
   {/if}
 </span>
-{#if grid && !isFolder}
+{#if grid && !isFolder && !audio}
   <span class="tile-preview" aria-hidden="true">
     <span class="{icon} text-4xl text-text-3"></span>
-    {#if mediaReady && (documentKind || (entry.type !== LinkType.Dir && isPhotoName(entry.name)))}
-      <GridThumbnail cid={entry.cid} name={entry.name} kind={documentKind ?? (isVideoName(entry.name) ? 'video' : 'image')} ready={mediaReady} />
+    {#if mediaReady && (documentInfo || (entry.type !== LinkType.Dir && isPhotoName(entry.name)))}
+      <GridThumbnail cid={entry.cid} name={entry.name} kind={documentInfo?.kind ?? (isVideoName(entry.name) ? 'video' : 'image')} ready={mediaReady} />
     {/if}
   </span>
 {:else if !grid}

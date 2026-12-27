@@ -12,6 +12,7 @@
   import { linkShares, linkTargetAt } from '../../drive/linkShares';
   import AccessBadge from '../AccessBadge.svelte';
   import { getNhashFileUrl } from '../../lib/mediaUrl';
+  import { isAudioMediaFileName, isVideoMediaFileName } from '../../lib/playableMedia';
   import { swipe } from '../../lib/swipe';
   import { getQueryParamsFromHash } from '../../lib/router.svelte';
   import { open as openBlossomPushModal } from '../Modals/BlossomPushModal.svelte';
@@ -109,9 +110,9 @@
   }
 
   let isTextFile = $derived(TEXT_EXTENSIONS.has(extensionOf(urlFileName)));
-  let isVideo = $derived(['mp4', 'webm', 'ogg', 'ogv', 'mov', 'avi', 'mkv'].includes(extensionOf(urlFileName)));
+  let isVideo = $derived(isVideoMediaFileName(urlFileName));
   let isImage = $derived(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'ico', 'bmp'].includes(extensionOf(urlFileName)));
-  let isAudio = $derived(['mp3', 'wav', 'flac', 'm4a', 'ogg', 'aac'].includes(extensionOf(urlFileName)));
+  let isAudio = $derived(isAudioMediaFileName(urlFileName));
   let isPdf = $derived(extensionOf(urlFileName) === 'pdf');
   let isZip = $derived(extensionOf(urlFileName) === 'zip');
   /** A file that can be opened as an Iris document, such as a spreadsheet file (see fileImports.ts). */

@@ -13,6 +13,7 @@
   import type { CID } from '@hashtree/core';
   import { getCidFileUrl, getNpubFileUrlAsync, isNpubTreeScope } from '../../lib/mediaUrl';
   import { ensureMediaStreamingReady } from '../../lib/mediaStreamingSetup';
+  import { closePlayer } from '../AudioBar.svelte';
 
   interface Props {
     cid: CID;
@@ -182,6 +183,7 @@
   let hasStartedLoading = false;
   $effect(() => {
     if (mediaRef && !hasStartedLoading) {
+      closePlayer();
       hasStartedLoading = true;
       loadMedia().catch((e) => {
         console.error('Failed to load media:', e);

@@ -16,6 +16,7 @@
   import { loadGridView } from './FolderViewSwitch.svelte';
   import FolderEntries, { verticalGridIndex } from './FolderEntries.svelte';
   import FileEntryLabel from './FileEntryLabel.svelte';
+  import { audioButton, isTrack } from './AudioBar.svelte';
   import SelectionRectangle from './SelectionRectangle.svelte';
   import { ListSelection } from '../lib/listSelection.svelte';
   import { loadSort, sortEntries, type ListSort } from '../lib/fileListSort';
@@ -39,7 +40,6 @@
   import { activeNostrIdentityRootScope, isEditableDriveRouteScope } from '../drive/profileRoute';
   import { isNostrIdentityId } from '../utils/route';
 
-  import { fileIcon } from '../lib/fileIcon';
   import { documentKindInfo, documentTitle } from '../lib/documentNames';
 
   const uid = $props.id();
@@ -585,7 +585,7 @@
 
   function handleKeyDown(e: KeyboardEvent) {
     if (e.defaultPrevented || e.isComposing) return;
-    if (e.target instanceof Element && e.target.closest('textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')) return;
+    if (e.target instanceof Element && e.target.closest('button, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')) return;
     const key = e.key.toLowerCase();
     // Space belongs to the checkbox. File actions also work after selecting by checkbox.
     if (e.target instanceof HTMLInputElement && (e.target.type !== 'checkbox' || key === ' ')) return;
@@ -766,10 +766,9 @@
           {#snippet children(mediaReady)}
           {#each entries as entry, idx (entry.name)}
             {@const documentInfo = entry.type === LinkType.Dir ? documentKindInfo(entry.name) : null}
-            {@const isDocument = !!documentInfo}
-            {@const title = isDocument ? documentTitle(entry.name) : entry.name}
-            {@const isFolder = entry.type === LinkType.Dir && !isDocument}
-            {@const icon = documentInfo ? documentInfo.icon : isFolder ? 'i-lucide-folder text-warning' : fileIcon(entry.name)}
+            {@const title = documentInfo ? documentTitle(entry.name) : entry.name}
+            {@const isFolder = entry.type === LinkType.Dir && !documentInfo}
+            {@const audio = isTrack(entry)}
             {@const entryAccess = accessAt([...currentPath, entry.name])}
             {@const menuOpen = entryMenu?.entry.name === entry.name}
             {@const checked = selection.has(entry.name)}
@@ -777,6 +776,7 @@
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div
               class:folder-tile={grid && isFolder}
+              class:flex-col={grid && audio}
               class="group relative flex items-center {grid ? 'rounded-xl' : 'border-b border-surface-2 sm:grid sm:grid-cols-[minmax(0,1fr)_var(--folder-actions-width)]'} {checked ? 'bg-accent/20 hover:bg-accent/25' : menuOpen ? 'bg-surface-2/70' : `hover:bg-surface-2/50 ${grid ? 'bg-surface-1' : ''}`} {cursor === entry.name && !checked ? 'ring-2 ring-inset ring-accent' : ''} {recentlyChanged.has(entry.name) && !checked ? 'animate-pulse-live' : ''} {dragging?.items.has(entry.name) ? 'opacity-50' : ''} {dropTargetDir === entry.name ? 'bg-accent/20 ring-2 ring-inset ring-accent' : ''}"
               data-testid="file-row"
               data-entry-name={entry.name}
@@ -805,11 +805,12 @@
                 ondblclick={(e) => { if (!(e.shiftKey || e.ctrlKey || e.metaKey)) open(entry); }}
                 oncontextmenu={(e) => handleRowContextMenu(e, entry)}
                 use:longPress={() => selection.add(entry.name)}
-                data-testid={isDocument ? 'document-entry' : undefined}
+                data-testid={documentInfo ? 'document-entry' : undefined}
               >
-                <FileEntryLabel documentKind={documentInfo?.kind ?? null} {entry} {title} {icon} {isFolder} {checked} {detailsId} {mediaReady} {grid}
+                <FileEntryLabel {documentInfo} {entry} {title} {isFolder} {audio} {checked} {detailsId} {mediaReady} {grid}
                   access={entryAccess?.kind !== 'private' && entryAccess?.kind !== currentAccess?.kind ? entryAccess : null} />
               </a>
+              {#if audio}{@render audioButton(entry, entries, grid)}{/if}
               <button
                 type="button"
                 class="btn-circle shrink-0 justify-self-end mr-1.5 lg:mr-3 b-0 bg-transparent cursor-pointer text-text-3 hover:text-text-1 hover:bg-surface-3 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 {menuOpen ? 'sm:opacity-100 bg-surface-3' : ''}"

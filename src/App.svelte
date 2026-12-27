@@ -12,6 +12,7 @@
   import MobileSearch from './components/MobileSearch.svelte';
   import DriveSidebar from './components/DriveSidebar.svelte';
   import DriveTabs from './components/DriveTabs.svelte';
+  import AudioBar, { closePlayer } from './components/AudioBar.svelte';
   import Toast from './components/Toast.svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { chooseSidebar, sidebarChoice } from './stores/sidebar';
@@ -62,6 +63,13 @@
   let sidebarRail = $derived(($sidebarChoice ?? (wide.current ? 'full' : 'rail')) === 'rail');
   // A phone's places, below lists of files; an open document or file has the screen to itself.
   let showDriveTabs = $derived(showDriveSidebar && !$isViewingFileStore && !$routeStore.path.some(isDocumentFolderName));
+  let playerHeight = $state(0);
+  const account = $derived($nostrStore.pubkey);
+  $effect(() => {
+    // Audio from one account must not follow someone into another account.
+    void account;
+    return closePlayer;
+  });
 
   onMount(() => {
     initRouter();
@@ -161,7 +169,7 @@
 
 <svelte:window onkeydown={driveKey} />
 
-<div class="h-full flex flex-col bg-surface-1" style:--drive-tabs-height={showDriveTabs ? '4rem' : undefined}>
+<div class="h-full flex flex-col bg-surface-1" style:--drive-bottom-height={`calc(${showDriveTabs ? '4rem' : '0px'} + ${playerHeight}px)`}>
   <Header>
     <div class="flex items-center shrink-0">
       {#if showDriveSidebar}
@@ -203,6 +211,7 @@
     {/if}
     <div class="flex-1 flex flex-col min-w-0 min-h-0 bg-surface-0 md:mr-2 md:mb-2 md:rounded-2xl md:overflow-hidden">
       <Router currentPath={$currentPath} onShortcuts={() => shortcuts.open()} />
+      <div class="shrink-0" bind:clientHeight={playerHeight}><AudioBar /></div>
     </div>
   </div>
   {#if showDriveTabs}

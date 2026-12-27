@@ -31,8 +31,8 @@
 
 {#if hasContent}
   <div
-    class="pointer-events-none flex flex-col items-center gap-2 z-30"
-    style="position: fixed; bottom: calc(1rem + var(--drive-tabs-height, 0px) + env(safe-area-inset-bottom)); left: 1rem; right: 1rem;"
+    class="toast-stack pointer-events-none flex flex-col items-center gap-2 z-30"
+    style="position: fixed; bottom: calc(1rem + var(--drive-bottom-height, 0px) + env(safe-area-inset-bottom)); left: 1rem; right: 1rem;"
   >
     <!-- Regular toasts -->
     {#each $toasts as toast (toast.id)}
@@ -103,3 +103,11 @@
     {/if}
   </div>
 {/if}
+
+<style>
+  @media (max-width: 639px) {
+    :global(body:has(.phone-new):not(:has(.folder-selection-bar))) .toast-stack {
+      margin-bottom: 4.5rem;
+    }
+  }
+</style>
