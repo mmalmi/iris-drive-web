@@ -16,6 +16,7 @@
  * out here and never stored: each device calculates them from the formula.
  */
 import { rectContains, type Rect } from './address';
+import { EngineQueryCache, RangeWatchIndex, type QueryCacheHost } from './engineIndexes';
 import {
   FormulaSyntaxError,
   VOLATILE_FUNCTIONS,
@@ -79,13 +80,6 @@ interface FormulaCell {
   spill: Spill | null;
 }
 
-interface RangeWatch {
-  ref: RefSpec;
-  formula: FormulaCell;
-  epoch: number;
-  target: { sheet: Sheet; rect: Rect } | null;
-}
-
 const DATE_RESULT = new Set(['DATE', 'TODAY', 'EDATE', 'EOMONTH', 'DATEVALUE', 'WORKDAY']);
 
 /** Functions whose answer looks like one of their arguments: which argument. */
@@ -102,15 +96,27 @@ export class Engine {
   private readonly book: Book;
   private readonly formulas = new Map<string, Map<string, FormulaCell>>();
   private readonly cellWatchers = new Map<string, Set<FormulaCell>>();
-  private readonly rangeWatchers = new Map<string, Set<RangeWatch>>();
+  private readonly rangeWatches = new RangeWatchIndex<FormulaCell>();
   private readonly volatile = new Set<FormulaCell>();
   /** Formulas that use named ranges, read again when names change. */
   private readonly named = new Set<FormulaCell>();
+  /** Top-level HYPERLINK formulas, so linkAt skips looking up formulas when there are none. */
+  private readonly hyperlinks = new Set<FormulaCell>();
   private dirty: FormulaCell[] = [];
   /** Goes up whenever rows, columns or sheets move, so cached positions are worked out again. */
   private epoch = 0;
+  /** Goes up on each dirty-marking wave to avoid re-scanning triggered RangeGroups. */
+  private dirtyWave = 0;
   /** Values by sheet, row and column position; a missing entry has not been read yet. */
   private readonly grids = new Map<string, Array<Array<Scalar | undefined> | undefined>>();
+  /** Formatted display strings by sheet, row and column position. */
+  private readonly texts = new Map<string, Array<Array<string | undefined> | undefined>>();
+  private cachedLocale: NumberLocale | null = null;
+  /** Cached resolved rectangles per RefSpec for the current epoch. */
+  private readonly refCache = new Map<RefSpec, { sheetId: string; rect: Rect } | SheetError>();
+  /** Lazy lookup and conditional aggregate hash indexes, cleared whenever cell values change. */
+  private readonly queryCache = new EngineQueryCache();
+  private readonly queryHost: QueryCacheHost;
   /** Formulas whose result is several cells, laid out or not. */
   private readonly arrays = new Set<FormulaCell>();
   /** Where results of several cells are laid out. */
@@ -129,11 +135,15 @@ export class Engine {
 
   constructor(book: Book) {
     this.book = book;
+    this.queryHost = {
+      book,
+      usedRect: sheet => this.usedRect(sheet),
+      valueAt: (sheet, row, col) => this.valueAt(sheet, row, col),
+      overlapsVisiting: (sheetId, r1, c1, r2, c2) => this.overlapsVisiting(sheetId, r1, c1, r2, c2),
+      hasCycle: () => this.nesting.some(formula => formula.inCycle),
+    };
     this.host = {
-      resolve: (ref, homeSheetId) => {
-        const found = resolveRef(ref, this.book, this.book.sheet(homeSheetId));
-        return found instanceof SheetError ? found : { sheetId: found.sheet.id, rect: found.rect };
-      },
+      resolve: (ref, homeSheetId) => this.resolveCached(ref, this.book.sheet(homeSheetId)),
       cell: (sheetId, row, col) => {
         const cached = this.grids.get(sheetId)?.[row]?.[col];
         return cached !== undefined ? cached : this.valueAt(this.book.sheet(sheetId), row, col);
@@ -143,6 +153,10 @@ export class Engine {
         return found === null || found instanceof SheetError ? found : { sheetId: found.sheet.id, rect: found.rect };
       },
       locale: () => this.book.numberLocale,
+      usedBounds: sheetId => this.usedRect(this.book.sheet(sheetId)),
+      findExact: (sheetId, top, left, length, vertical, key, backwards) =>
+        this.queryCache.findExact(this.queryHost, sheetId, top, left, length, vertical, key, backwards),
+      conditionalStats: (criteria, values, key) => this.queryCache.conditionalStats(this.queryHost, criteria, values, key),
       now: () => this.now(),
       random: () => this.random(),
     };
@@ -155,12 +169,32 @@ export class Engine {
     this.unsubscribe();
   }
 
+  private resolveCached(ref: RefSpec, home: Sheet): { sheetId: string; rect: Rect } | SheetError {
+    let found = this.refCache.get(ref);
+    if (found === undefined) {
+      const resolved = resolveRef(ref, this.book, home);
+      found = resolved instanceof SheetError ? resolved : { sheetId: resolved.sheet.id, rect: resolved.rect };
+      this.refCache.set(ref, found);
+    }
+    return found;
+  }
+
+  private overlapsVisiting(sheetId: string, r1: number, c1: number, r2: number, c2: number): boolean {
+    for (let i = 0; i < this.nesting.length; i += 1) {
+      const formula = this.nesting[i];
+      if (formula.sheet.id !== sheetId) continue;
+      const r = formula.sheet.rows.indexOf(formula.rowId);
+      const c = formula.sheet.cols.indexOf(formula.colId);
+      if (r >= r1 && r <= r2 && c >= c1 && c <= c2) return true;
+    }
+    return false;
+  }
+
   // --- Reading ---
 
   valueAt(sheet: Sheet, row: number, col: number): Scalar {
     let grid = this.grids.get(sheet.id);
-    if (!grid) this.grids.set(sheet.id, grid = []);
-    const cached = grid[row]?.[col];
+    const cached = grid?.[row]?.[col];
     if (cached !== undefined) return cached;
     const rowId = sheet.rows.ids[row];
     const colId = sheet.cols.ids[col];
@@ -176,14 +210,15 @@ export class Engine {
         const source = this.spills.sourceAt(sheet, row, col);
         const spill = source?.spill;
         if (!source || !spill) {
-          value = null;
-        } else if (source.state === VISITING) {
+          if (grid?.[row]) grid[row][col] = null;
+          return null;
+        }
+        if (source.state === VISITING) {
           // The formula reads a cell its own result fills.
           this.markCycle(source);
           return cycleError();
-        } else {
-          value = spill.values[row - spill.row]?.[col - spill.col] ?? null;
         }
+        value = spill.values[row - spill.row]?.[col - spill.col] ?? null;
       }
     } else {
       if (formula.state === VISITING) {
@@ -193,6 +228,7 @@ export class Engine {
       if (formula.state === DIRTY) this.ensure(formula);
       value = formula.value;
     }
+    if (!grid) this.grids.set(sheet.id, grid = []);
     (grid[row] ??= [])[col] = value;
     return value;
   }
@@ -212,6 +248,8 @@ export class Engine {
   private forgetAt(sheet: Sheet, row: number, col: number): void {
     const cells = this.grids.get(sheet.id)?.[row];
     if (cells) cells[col] = undefined;
+    const texts = this.texts.get(sheet.id)?.[row];
+    if (texts) texts[col] = undefined;
   }
 
   /** The number format in effect: the cell's own, or the one its formula implies. */
@@ -292,22 +330,39 @@ export class Engine {
   textAt(sheet: Sheet, row: number, col: number): string {
     const value = this.valueAt(sheet, row, col);
     if (value === null) return '';
-    return formatValue(value, this.formatAt(sheet, row, col), this.book.numberLocale);
+    if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
+    if (isError(value)) return value.code;
+    const locale = this.book.numberLocale;
+    if (locale !== this.cachedLocale) {
+      this.texts.clear();
+      this.cachedLocale = locale;
+    }
+    let grid = this.texts.get(sheet.id);
+    const cached = grid?.[row]?.[col];
+    if (cached !== undefined) return cached;
+    const format = this.formatAt(sheet, row, col);
+    if (typeof value === 'string' && !format) return value;
+    const formatted = formatValue(value, format, locale);
+    if (!grid) this.texts.set(sheet.id, grid = []);
+    (grid[row] ??= [])[col] = formatted;
+    return formatted;
   }
 
   /** Where the cell links to: the web address it holds, or the one its HYPERLINK formula names. */
   linkAt(sheet: Sheet, row: number, col: number): string | null {
     const value = this.valueAt(sheet, row, col);
     if (typeof value !== 'string' || value === '') return null;
-    const rowId = sheet.rows.ids[row];
-    const colId = sheet.cols.ids[col];
-    const node = rowId === undefined || colId === undefined ? null : this.formulas.get(sheet.id)?.get(cellKey(rowId, colId))?.node;
-    if (node?.t === 'call' && node.name === 'HYPERLINK' && node.args[0]) {
-      try {
-        const target = evaluateFormula(node.args[0], this.host, { sheetId: sheet.id, row, col });
-        return typeof target === 'string' ? linkTarget(target, true) : null;
-      } catch {
-        return null;
+    if (this.hyperlinks.size > 0) {
+      const rowId = sheet.rows.ids[row];
+      const colId = sheet.cols.ids[col];
+      const node = rowId === undefined || colId === undefined ? null : this.formulas.get(sheet.id)?.get(cellKey(rowId, colId))?.node;
+      if (node?.t === 'call' && node.name === 'HYPERLINK' && node.args[0]) {
+        try {
+          const target = evaluateFormula(node.args[0], this.host, { sheetId: sheet.id, row, col });
+          return typeof target === 'string' ? linkTarget(target, true) : null;
+        } catch {
+          return null;
+        }
       }
     }
     return linkTarget(value);
@@ -321,38 +376,51 @@ export class Engine {
   // --- Following changes ---
 
   private applyChange(change: BookChange): void {
+    this.dirtyWave += 1;
     let everything = change.sheets;
+    let freshlyLoaded: Set<string> | null = null;
     for (const info of this.book.sheets) {
       if (!this.formulas.has(info.id)) {
         this.loadSheet(this.book.sheet(info.id));
+        (freshlyLoaded ??= new Set()).add(info.id);
         everything = true;
       }
     }
     // Names may have changed: formulas that use them watch the cells they stand for now.
     if (change.sheets) for (const formula of [...this.named]) this.register(formula.sheet, formula.key, true, true);
+    for (const [sheetId, sheetChange] of change.bySheet) {
+      if (sheetChange.axes) everything = true;
+      if (sheetChange.styles) this.texts.delete(sheetId);
+    }
     const changed: Array<{ sheet: Sheet; key: string }> = [];
     for (const [sheetId, sheetChange] of change.bySheet) {
+      if (freshlyLoaded?.has(sheetId)) continue;
       const sheet = this.book.sheet(sheetId);
-      if (!this.formulas.has(sheetId)) this.loadSheet(sheet);
-      if (sheetChange.axes) everything = true;
+      if (!this.formulas.has(sheetId)) {
+        this.loadSheet(sheet);
+        everything = true;
+        continue;
+      }
       for (const key of sheetChange.cells) {
-        const at = key.indexOf(':');
-        this.forget(sheet, key.slice(0, at), key.slice(at + 1));
-        this.register(sheet, key);
-        changed.push({ sheet, key });
+        if (!everything) {
+          const at = key.indexOf(':');
+          this.forget(sheet, key.slice(0, at), key.slice(at + 1));
+          this.register(sheet, key);
+          changed.push({ sheet, key });
+        } else {
+          this.register(sheet, key, false);
+        }
       }
     }
+    if (!everything && changed.length === 0) return;
+    this.queryCache.clear();
     if (everything) {
       this.epoch += 1;
+      this.refCache.clear();
+      this.rangeWatches.invalidate();
       this.markAllDirty();
     } else {
-      let ranges = 0;
-      for (const watchers of this.rangeWatchers.values()) ranges += watchers.size;
-      if (changed.length * ranges > 2_000_000) {
-        this.markAllDirty();
-      } else {
-        for (const { sheet, key } of changed) this.markDependentsDirty(sheet, key);
-      }
+      for (const { sheet, key } of changed) this.markDependentsDirty(sheet, key);
     }
     this.recalculate();
   }
@@ -380,6 +448,7 @@ export class Engine {
       formulas.delete(key);
       this.volatile.delete(existing);
       this.named.delete(existing);
+      this.hyperlinks.delete(existing);
       this.arrays.delete(existing);
     }
     if (!isFormula(raw)) return;
@@ -421,6 +490,7 @@ export class Engine {
     formulas.set(key, formula);
     if (formula.volatile) this.volatile.add(formula);
     if (formula.names.length > 0) this.named.add(formula);
+    if (formula.node?.t === 'call' && formula.node.name === 'HYPERLINK') this.hyperlinks.add(formula);
     for (const ref of formula.refs) {
       const targetId = ref.sheet ?? sheet.id;
       if (ref.b === null && ref.a.row !== null && ref.a.col !== null) {
@@ -429,9 +499,7 @@ export class Engine {
         if (!watchers) this.cellWatchers.set(watchKey, watchers = new Set());
         watchers.add(formula);
       } else {
-        let watchers = this.rangeWatchers.get(targetId);
-        if (!watchers) this.rangeWatchers.set(targetId, watchers = new Set());
-        watchers.add({ ref, formula, epoch: -1, target: null });
+        this.rangeWatches.add(this.book, this.epoch, targetId, ref, sheet, formula);
       }
     }
     if (tellDependents) {
@@ -444,27 +512,20 @@ export class Engine {
 
   private unwatch(formula: FormulaCell): void {
     for (const ref of formula.refs) {
+      this.refCache.delete(ref);
       const targetId = ref.sheet ?? formula.sheet.id;
       if (ref.b === null && ref.a.row !== null && ref.a.col !== null) {
         this.cellWatchers.get(this.watchKey(targetId, cellKey(ref.a.row, ref.a.col)))?.delete(formula);
       } else {
-        const watchers = this.rangeWatchers.get(targetId);
-        if (watchers) for (const watch of watchers) if (watch.formula === formula) watchers.delete(watch);
+        this.rangeWatches.remove(targetId, ref, formula);
       }
     }
   }
 
-  private rangeTarget(watch: RangeWatch): { sheet: Sheet; rect: Rect } | null {
-    if (watch.epoch !== this.epoch) {
-      const found = resolveRef(watch.ref, this.book, watch.formula.sheet);
-      watch.target = found instanceof SheetError ? null : found;
-      watch.epoch = this.epoch;
-    }
-    return watch.target;
-  }
-
   private markAllDirty(): void {
     this.grids.clear();
+    this.texts.clear();
+    this.queryCache.clear();
     for (const formulas of this.formulas.values()) {
       for (const formula of formulas.values()) {
         if (formula.state === CLEAN) {
@@ -497,16 +558,10 @@ export class Engine {
   private collectDependents(sheet: Sheet, key: string, rowId: string, colId: string, into: FormulaCell[]): void {
     const direct = this.cellWatchers.get(this.watchKey(sheet.id, key));
     if (direct) for (const formula of direct) if (formula.state === CLEAN) into.push(formula);
-    const ranges = this.rangeWatchers.get(sheet.id);
-    if (!ranges || ranges.size === 0) return;
     const row = sheet.rows.indexOf(rowId);
     const col = sheet.cols.indexOf(colId);
     if (row < 0 || col < 0) return;
-    for (const watch of ranges) {
-      if (watch.formula.state !== CLEAN) continue;
-      const target = this.rangeTarget(watch);
-      if (target && rectContains(target.rect, row, col)) into.push(watch.formula);
-    }
+    this.rangeWatches.collect(this.book, this.epoch, this.dirtyWave, sheet, row, col, f => f.state === CLEAN, into);
   }
 
   // --- Calculating ---
@@ -515,11 +570,12 @@ export class Engine {
   private precedents(formula: FormulaCell): FormulaCell[] {
     const found: FormulaCell[] = [];
     for (const ref of formula.refs) {
-      const target = resolveRef(ref, this.book, formula.sheet);
-      if (target instanceof SheetError) continue;
-      const formulas = this.formulas.get(target.sheet.id);
+      const resolved = this.resolveCached(ref, formula.sheet);
+      if (resolved instanceof SheetError) continue;
+      const formulas = this.formulas.get(resolved.sheetId);
       if (!formulas || formulas.size === 0) continue;
-      const { rect, sheet } = target;
+      const sheet = this.book.sheet(resolved.sheetId);
+      const { rect } = resolved;
       const area = (rect.r2 - rect.r1 + 1) * (rect.c2 - rect.c1 + 1);
       if (area <= formulas.size * 2) {
         for (let row = rect.r1; row <= rect.r2; row += 1) {
@@ -647,12 +703,22 @@ export class Engine {
     formula.arrayFormats = array && node ? array[0].map((_, column) => this.impliedFormat(node, formula.sheet, column)) : null;
     formula.format = typeof value === 'number' && node ? formula.arrayFormats?.[0] ?? this.impliedFormat(node, formula.sheet) : undefined;
     formula.state = CLEAN;
+    if (row >= 0 && col >= 0) {
+      let grid = this.grids.get(formula.sheet.id);
+      if (!grid) this.grids.set(formula.sheet.id, grid = []);
+      (grid[row] ??= [])[col] = value;
+      const texts = this.texts.get(formula.sheet.id)?.[row];
+      if (texts) texts[col] = undefined;
+    }
     this.computed += 1;
   }
 
   /** Brings every waiting formula up to date. */
   recalculate(): void {
-    for (const formula of this.volatile) this.markDirty(formula);
+    if (this.volatile.size > 0) {
+      this.dirtyWave += 1;
+      for (const formula of this.volatile) this.markDirty(formula);
+    }
     for (let round = 0; ; round += 1) {
       const waiting = this.dirty;
       this.dirty = [];
@@ -662,6 +728,7 @@ export class Engine {
       // Laying out results of several cells can change what other formulas read.
       // Results that keep moving each other are left where they are after a while.
       if ((this.arrays.size === 0 && this.spills.empty) || round === MAX_SPILL_ROUNDS) break;
+      this.dirtyWave += 1;
       this.spills.place(this.book, this.arrays, (sheet, row, col) => {
         this.forgetAt(sheet, row, col);
         const rowId = sheet.rows.ids[row];
@@ -669,6 +736,7 @@ export class Engine {
         if (rowId !== undefined && colId !== undefined) this.markDependentsDirty(sheet, cellKey(rowId, colId));
       });
       if (this.dirty.length === 0) break;
+      this.queryCache.clear();
     }
   }
 
@@ -683,9 +751,10 @@ export class Engine {
   private impliedFormat(node: Node, home: Sheet, column = 0): string | undefined {
     switch (node.t) {
       case 'ref': {
-        const target = resolveRef(node.ref, this.book, home);
-        if (target instanceof SheetError) return undefined;
-        const { sheet, rect } = target;
+        const resolved = this.resolveCached(node.ref, home);
+        if (resolved instanceof SheetError) return undefined;
+        const sheet = this.book.sheet(resolved.sheetId);
+        const { rect } = resolved;
         const col = Math.min(rect.c1 + column, rect.c2);
         const format = this.formatAt(sheet, rect.r1, col);
         // A column of amounts under a text heading still means amounts.

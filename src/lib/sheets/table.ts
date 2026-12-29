@@ -9,27 +9,29 @@ function parseDelimited(text: string, delimiter: string): string[][] {
   let row: string[] = [];
   let cell = '';
   let at = 0;
-  const source = text.replace(/^﻿/, '');
+  const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const len = source.length;
+  const delimCode = delimiter.charCodeAt(0);
   const endRow = () => {
     row.push(cell);
     rows.push(row);
     row = [];
     cell = '';
   };
-  while (at < source.length) {
-    const char = source[at];
-    if (char === '"' && cell === '') {
+  while (at < len) {
+    const code = source.charCodeAt(at);
+    if (code === 34 && cell === '') {
       // A quoted cell runs to the closing quote; two quotes inside it stand for one.
       at += 1;
       for (;;) {
         const close = source.indexOf('"', at);
         if (close < 0) {
           cell += source.slice(at);
-          at = source.length;
+          at = len;
           break;
         }
         cell += source.slice(at, close);
-        if (source[close + 1] === '"') {
+        if (source.charCodeAt(close + 1) === 34) {
           cell += '"';
           at = close + 2;
         } else {
@@ -38,20 +40,30 @@ function parseDelimited(text: string, delimiter: string): string[][] {
         }
       }
       // Anything between the closing quote and the separator belongs to the cell.
-      while (at < source.length && source[at] !== delimiter && source[at] !== '\n' && source[at] !== '\r') {
-        cell += source[at];
+      const tailStart = at;
+      while (at < len) {
+        const c = source.charCodeAt(at);
+        if (c === delimCode || c === 10 || c === 13) break;
         at += 1;
       }
-    } else if (char === delimiter) {
+      if (at > tailStart) cell += source.slice(tailStart, at);
+    } else if (code === delimCode) {
       row.push(cell);
       cell = '';
       at += 1;
-    } else if (char === '\n' || char === '\r') {
+    } else if (code === 10 || code === 13) {
       endRow();
-      at += char === '\r' && source[at + 1] === '\n' ? 2 : 1;
+      at += code === 13 && source.charCodeAt(at + 1) === 10 ? 2 : 1;
     } else {
-      cell += char;
+      const start = at;
       at += 1;
+      while (at < len) {
+        const c = source.charCodeAt(at);
+        if (c === delimCode || c === 10 || c === 13) break;
+        at += 1;
+      }
+      const chunk = source.slice(start, at);
+      cell = cell === '' ? chunk : cell + chunk;
     }
   }
   // A final line break ends the last row; it does not start an empty one.

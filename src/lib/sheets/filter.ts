@@ -52,29 +52,45 @@ export function filterRect(sheet: Sheet, engine: Engine, filter: SheetFilter): R
   return { r1: header, c1: span[0], r2: Math.max(header, engine.usedRect(sheet)?.r2 ?? header), c2: span[1] };
 }
 
-function conditionHolds(condition: NonNullable<ColumnFilter['condition']>, value: Scalar, text: string): boolean {
-  const wanted = condition.value.trim();
-  const lower = text.toLowerCase();
-  switch (condition.kind) {
-    case 'contains': return lower.includes(wanted.toLowerCase());
-    case 'notContains': return !lower.includes(wanted.toLowerCase());
-    case 'equals': return lower === wanted.toLowerCase();
-    case 'startsWith': return lower.startsWith(wanted.toLowerCase());
+interface CompiledColumnFilter {
+  col: number;
+  excluded: ReadonlySet<string>;
+  kind: ConditionKind | null;
+  wantedLower: string;
+  limit: number | null;
+  needsText: boolean;
+}
+
+function compileColumnFilter(col: number, filter: ColumnFilter): CompiledColumnFilter {
+  const cond = filter.condition;
+  const wanted = cond ? cond.value.trim() : '';
+  const kind = cond ? cond.kind : null;
+  return {
+    col,
+    excluded: filter.excluded,
+    kind,
+    wantedLower: wanted.toLowerCase(),
+    limit: kind === 'greater' || kind === 'less' ? textToNumber(wanted) : null,
+    needsText: filter.excluded.size > 0 || (kind !== null && kind !== 'greater' && kind !== 'less'),
+  };
+}
+
+function compiledPasses(filter: CompiledColumnFilter, value: Scalar, text: string): boolean {
+  if (filter.excluded.size > 0 && filter.excluded.has(text)) return false;
+  switch (filter.kind) {
+    case null: return true;
+    case 'contains': return text.toLowerCase().includes(filter.wantedLower);
+    case 'notContains': return !text.toLowerCase().includes(filter.wantedLower);
+    case 'equals': return text.toLowerCase() === filter.wantedLower;
+    case 'startsWith': return text.toLowerCase().startsWith(filter.wantedLower);
     case 'empty': return text === '';
     case 'notEmpty': return text !== '';
     case 'greater':
-    case 'less': {
-      const limit = textToNumber(wanted);
-      if (limit === null || typeof value !== 'number') return false;
-      return condition.kind === 'greater' ? value > limit : value < limit;
-    }
+    case 'less':
+      if (filter.limit === null || typeof value !== 'number') return false;
+      return filter.kind === 'greater' ? value > filter.limit : value < filter.limit;
     default: return true;
   }
-}
-
-function columnPasses(filter: ColumnFilter, value: Scalar, text: string): boolean {
-  if (filter.excluded.has(text)) return false;
-  return !filter.condition || conditionHolds(filter.condition, value, text);
 }
 
 /** Positions of the rows a filter leaves out. `except` ignores one column's choices, to list what it could show. */
@@ -82,15 +98,18 @@ export function filteredOutRows(sheet: Sheet, engine: Engine, filter: SheetFilte
   const out = new Set<number>();
   const rect = filterRect(sheet, engine, filter);
   if (!rect) return out;
-  const columns: Array<{ col: number; filter: ColumnFilter }> = [];
+  const columns: CompiledColumnFilter[] = [];
   for (const [colId, column] of filter.columns) {
     const col = sheet.cols.indexOf(colId);
-    if (col >= rect.c1 && col <= rect.c2 && colId !== except) columns.push({ col, filter: column });
+    if (col >= rect.c1 && col <= rect.c2 && colId !== except) columns.push(compileColumnFilter(col, column));
   }
   if (columns.length === 0) return out;
   for (let row = rect.r1 + 1; row <= rect.r2; row += 1) {
-    for (const { col, filter: column } of columns) {
-      if (!columnPasses(column, engine.valueAt(sheet, row, col), engine.textAt(sheet, row, col))) {
+    for (let i = 0; i < columns.length; i += 1) {
+      const column = columns[i];
+      const value = engine.valueAt(sheet, row, column.col);
+      const text = column.needsText ? engine.textAt(sheet, row, column.col) : '';
+      if (!compiledPasses(column, value, text)) {
         out.add(row);
         break;
       }
@@ -120,13 +139,15 @@ export function columnChoices(sheet: Sheet, engine: Engine, filter: SheetFilter,
 
 // --- Sorting ---
 
+const textCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
 /** Numbers, then text, then TRUE/FALSE, then errors; empty cells always last. */
 function sortOrder(a: Scalar, b: Scalar): number {
   const emptyA = a === null || a === '';
   const emptyB = b === null || b === '';
   if (emptyA || emptyB) return emptyA === emptyB ? 0 : emptyA ? 1 : -1;
   if (isError(a) || isError(b)) return isError(a) === isError(b) ? 0 : isError(a) ? 1 : -1;
-  if (typeof a === 'string' && typeof b === 'string') return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  if (typeof a === 'string' && typeof b === 'string') return textCollator.compare(a, b);
   return compareValues(a, b);
 }
 

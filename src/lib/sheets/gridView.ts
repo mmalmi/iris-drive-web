@@ -18,6 +18,49 @@ export interface SizeOverride {
   size: number;
 }
 
+interface TallCell {
+  row: number;
+  col: number;
+  mergeC2: number;
+  wraps: boolean;
+  style: CellStyle;
+}
+
+interface LayoutCache {
+  axisVersion: number;
+  propVersion: number;
+  styleVersion: number;
+  cellVersion: number;
+  multilineVersion: number;
+  engineComputed: number;
+  localeTag: string;
+  hasAutoHeight: boolean;
+  hiddenRows: ReadonlySet<number>;
+  hiddenCols: ReadonlySet<number>;
+  hiddenRowCount: number;
+  hiddenColCount: number;
+  /** Widths after hidden cols are zeroed, without drag override. */
+  baseWidths: Float64Array;
+  /** Heights from default + row font sizes + manual heights (no cell wrapping), before hidden rows are zeroed. */
+  plainHeights: Float64Array;
+  /** Final base heights with cell wrapping and hidden rows applied, without drag override. */
+  baseHeights: Float64Array;
+  colsAxis: AxisLayout;
+  rowsAxis: AxisLayout;
+  headerWidth: number;
+  tallCells: TallCell[];
+  wrappedCols: Set<number>;
+}
+
+const layoutCache = new WeakMap<Sheet, LayoutCache>();
+
+function sameSet(a: ReadonlySet<number>, b: ReadonlySet<number>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const item of a) if (!b.has(item)) return false;
+  return true;
+}
+
 /**
  * Row and column positions for a sheet. A row without a set height grows to
  * show wrapped text. `override` is a size being dragged, not stored yet.
@@ -30,45 +73,160 @@ export function buildLayout(
 ): GridLayout {
   const colCount = sheet.cols.length;
   const rowCount = sheet.rows.length;
-  const widths = new Float64Array(colCount);
-  for (let col = 0; col < colCount; col += 1) widths[col] = sheet.colWidth(col);
-  if (override?.axis === 'col' && override.index < colCount) widths[override.index] = override.size;
+  const hasAutoHeight = sheet.hasAutoHeightStyles();
+  const multiline = hasAutoHeight ? null : sheet.getMultilineCells();
+  const hasCellAutoHeight = hasAutoHeight || (multiline !== null && multiline.size > 0);
+  const localeTag = engine.locale.tag;
 
-  const heights = new Float64Array(rowCount).fill(DEFAULT_ROW_HEIGHT);
-  // Only filled cells can need more room, so only they are looked at.
-  for (const [key, raw] of sheet.cells.entries()) {
-    const at = key.indexOf(':');
-    const row = sheet.rows.indexOf(key.slice(0, at));
-    const col = sheet.cols.indexOf(key.slice(at + 1));
-    if (row < 0 || col < 0 || hidden.rows.has(row) || hidden.cols.has(col)) continue;
-    const style = sheet.styleAt(row, col);
-    if (!style.w && !style.fs && !(typeof raw === 'string' && raw.includes('\n'))) continue;
-    // A block merged over several rows has their room already; one merged across columns has their width.
-    const merge = sheet.mergeAt(row, col);
-    if (merge && merge.r2 > merge.r1) continue;
-    let width = widths[col];
-    if (merge) for (let other = merge.c1 + 1; other <= merge.c2; other += 1) width += widths[other];
-    const needed = heightForText(engine.textAt(sheet, row, col), style, width);
-    if (needed > heights[row]) heights[row] = needed;
+  let cached = layoutCache.get(sheet);
+  if (
+    cached === undefined
+    || cached.axisVersion !== sheet.axisVersion
+    || cached.propVersion !== sheet.propVersion
+    || cached.styleVersion !== sheet.styleVersion
+    || cached.multilineVersion !== sheet.multilineVersion
+    || cached.hasAutoHeight !== hasAutoHeight
+    || (hasCellAutoHeight && (cached.cellVersion !== sheet.cellVersion || cached.engineComputed !== engine.computed || cached.localeTag !== localeTag))
+    || cached.hiddenRowCount !== hidden.rows.size
+    || cached.hiddenColCount !== hidden.cols.size
+    || !sameSet(cached.hiddenRows, hidden.rows)
+    || !sameSet(cached.hiddenCols, hidden.cols)
+  ) {
+    const sizes = sheet.propSizes();
+    const baseWidths = new Float64Array(colCount);
+    const colIds = sheet.cols.ids;
+    for (let col = 0; col < colCount; col += 1) {
+      baseWidths[col] = sizes.widths.get(colIds[col]) ?? 100;
+    }
+
+    const plainHeights = new Float64Array(rowCount).fill(DEFAULT_ROW_HEIGHT);
+    const tallCells: TallCell[] = [];
+    const wrappedCols = new Set<number>();
+
+    if (hasAutoHeight) {
+      // A larger font on a whole row makes the row taller, also where it is empty.
+      for (const [key, style] of sheet.styles.entries()) {
+        if (!style.fs || !key.endsWith(':')) continue;
+        const row = sheet.rows.indexOf(key.slice(0, -1));
+        const needed = heightForText('X', style, 100);
+        if (row >= 0 && needed > plainHeights[row]) plainHeights[row] = needed;
+      }
+    }
+
+    const baseHeights = new Float64Array(plainHeights);
+    const measureCell = (key: string, raw: unknown) => {
+      const at = key.indexOf(':');
+      const row = sheet.rows.indexOf(key.slice(0, at));
+      const col = sheet.cols.indexOf(key.slice(at + 1));
+      if (row < 0 || col < 0 || hidden.rows.has(row) || hidden.cols.has(col)) return;
+      const style = sheet.styleAt(row, col);
+      if (!style.w && !style.fs && !(typeof raw === 'string' && raw.includes('\n'))) return;
+      // A block merged over several rows has their room already; one merged across columns has their width.
+      const merge = sheet.mergeAt(row, col);
+      if (merge && merge.r2 > merge.r1) return;
+      const mergeC2 = merge ? merge.c2 : col;
+      let width = baseWidths[col];
+      if (merge) for (let other = merge.c1 + 1; other <= merge.c2; other += 1) width += baseWidths[other];
+      const wraps = Boolean(style.w);
+      tallCells.push({ row, col, mergeC2, wraps, style });
+      if (wraps) {
+        for (let c = col; c <= mergeC2; c += 1) wrappedCols.add(c);
+      }
+      const needed = heightForText(engine.textAt(sheet, row, col), style, width);
+      if (needed > baseHeights[row]) baseHeights[row] = needed;
+    };
+
+    if (hasAutoHeight) {
+      for (const [key, raw] of sheet.cells.entries()) measureCell(key, raw);
+    } else if (multiline && multiline.size > 0) {
+      for (const key of multiline) {
+        const raw = sheet.cells.get(key);
+        if (raw !== undefined) measureCell(key, raw);
+      }
+    }
+
+    for (const [rowId, height] of sizes.heights) {
+      const row = sheet.rows.indexOf(rowId);
+      if (row >= 0) {
+        plainHeights[row] = height;
+        baseHeights[row] = height;
+      }
+    }
+
+    // Hidden rows and columns take no room at all.
+    for (const row of hidden.rows) if (row < rowCount) baseHeights[row] = 0;
+    for (const col of hidden.cols) if (col < colCount) baseWidths[col] = 0;
+
+    cached = {
+      axisVersion: sheet.axisVersion,
+      propVersion: sheet.propVersion,
+      styleVersion: sheet.styleVersion,
+      cellVersion: sheet.cellVersion,
+      multilineVersion: sheet.multilineVersion,
+      engineComputed: engine.computed,
+      localeTag,
+      hasAutoHeight,
+      hiddenRows: hidden.rows,
+      hiddenCols: hidden.cols,
+      hiddenRowCount: hidden.rows.size,
+      hiddenColCount: hidden.cols.size,
+      baseWidths,
+      plainHeights,
+      baseHeights,
+      colsAxis: new AxisLayout(baseWidths),
+      rowsAxis: new AxisLayout(baseHeights),
+      headerWidth: headerWidthFor(rowCount),
+      tallCells,
+      wrappedCols,
+    };
+    layoutCache.set(sheet, cached);
   }
-  // A larger font on a whole row makes the row taller, also where it is empty.
-  for (const [key, style] of sheet.styles.entries()) {
-    if (!style.fs || !key.endsWith(':')) continue;
-    const row = sheet.rows.indexOf(key.slice(0, -1));
-    const needed = heightForText('X', style, 100);
-    if (row >= 0 && needed > heights[row]) heights[row] = needed;
+
+  if (!override) {
+    return { rows: cached.rowsAxis, cols: cached.colsAxis, headerWidth: cached.headerWidth };
   }
-  for (const [key, value] of sheet.props.entries()) {
-    if (!key.startsWith('h:') || typeof value !== 'number') continue;
-    const row = sheet.rows.indexOf(key.slice(2));
-    if (row >= 0) heights[row] = value;
+
+  if (override.axis === 'row') {
+    if (override.index >= rowCount) {
+      return { rows: cached.rowsAxis, cols: cached.colsAxis, headerWidth: cached.headerWidth };
+    }
+    const heights = new Float64Array(cached.baseHeights);
+    if (!hidden.rows.has(override.index)) heights[override.index] = override.size;
+    return { rows: new AxisLayout(heights), cols: cached.colsAxis, headerWidth: cached.headerWidth };
   }
-  if (override?.axis === 'row' && override.index < rowCount) heights[override.index] = override.size;
-  // Hidden rows and columns take no room at all.
+
+  // Column resize override
+  if (override.index >= colCount) {
+    return { rows: cached.rowsAxis, cols: cached.colsAxis, headerWidth: cached.headerWidth };
+  }
+  const widths = new Float64Array(cached.baseWidths);
+  if (!hidden.cols.has(override.index)) widths[override.index] = override.size;
+  const colsAxis = new AxisLayout(widths);
+  if (!cached.wrappedCols.has(override.index)) {
+    return { rows: cached.rowsAxis, cols: colsAxis, headerWidth: cached.headerWidth };
+  }
+  // Only re-measure rows that contain a wrapped cell spanning the resized column.
+  const affectedRows = new Set<number>();
+  for (const cell of cached.tallCells) {
+    if (cell.wraps && override.index >= cell.col && override.index <= cell.mergeC2) affectedRows.add(cell.row);
+  }
+  const heights = new Float64Array(cached.baseHeights);
+  const sizes = sheet.propSizes();
+  for (const row of affectedRows) {
+    const manual = sizes.heights.get(sheet.rows.ids[row]);
+    if (manual !== undefined) continue;
+    heights[row] = cached.plainHeights[row];
+  }
+  for (const cell of cached.tallCells) {
+    if (!affectedRows.has(cell.row)) continue;
+    if (sizes.heights.has(sheet.rows.ids[cell.row])) continue;
+    let width = widths[cell.col];
+    for (let c = cell.col + 1; c <= cell.mergeC2; c += 1) width += widths[c];
+    const needed = heightForText(engine.textAt(sheet, cell.row, cell.col), cell.style, width);
+    if (needed > heights[cell.row]) heights[cell.row] = needed;
+  }
   for (const row of hidden.rows) if (row < rowCount) heights[row] = 0;
-  for (const col of hidden.cols) if (col < colCount) widths[col] = 0;
-
-  return { rows: new AxisLayout(heights), cols: new AxisLayout(widths), headerWidth: headerWidthFor(rowCount) };
+  return { rows: new AxisLayout(heights), cols: colsAxis, headerWidth: cached.headerWidth };
 }
 
 /** The grid's colours, taken from the app's theme where `element` sits. */

@@ -11,7 +11,7 @@
  * Everyone who can open the spreadsheet reads the comments; writing them
  * takes the right to edit.
  */
-import { LOCAL_ORIGIN, newId, type Sheet } from './model';
+import { LOCAL_ORIGIN, isMapEmpty, newId, type Sheet } from './model';
 
 export interface CommentAuthor {
   /** The key this device writes with, as hex. */
@@ -79,11 +79,17 @@ export function liveThreads(sheet: Sheet): CommentThread[] {
   return listThreads(sheet).filter(thread => cellAlive(sheet, thread.cell));
 }
 
+const openCellsCache = new WeakMap<Sheet, { version: number; cells: Set<string> }>();
+const EMPTY_OPEN_CELLS = new Set<string>();
+
 /** The cells, as "rowId:colId", that have a thread not resolved yet. */
 export function openThreadCells(sheet: Sheet): Set<string> {
+  if (isMapEmpty(sheet.notes)) return EMPTY_OPEN_CELLS;
+  const cached = openCellsCache.get(sheet);
+  if (cached && cached.version === sheet.noteVersion) return cached.cells;
   const cells = new Set<string>();
-  if (sheet.notes.size === 0) return cells;
   for (const thread of listThreads(sheet)) if (!thread.resolved) cells.add(thread.cell);
+  openCellsCache.set(sheet, { version: sheet.noteVersion, cells });
   return cells;
 }
 

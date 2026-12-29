@@ -13,11 +13,18 @@ export interface Rect {
   c2: number;
 }
 
+const COL_NAME_CACHE: string[] = [];
+
 export function columnName(index: number): string {
+  if (index >= 0 && index < COL_NAME_CACHE.length) {
+    const cached = COL_NAME_CACHE[index];
+    if (cached !== undefined) return cached;
+  }
   let name = '';
   for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) {
     name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
   }
+  if (index >= 0 && index < 4096) COL_NAME_CACHE[index] = name;
   return name;
 }
 

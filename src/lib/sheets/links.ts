@@ -13,7 +13,13 @@ const OPENABLE = /^(?:https?:\/\/[^/\s]|mailto:[^\s@]+@)/i;
  */
 export function linkTarget(text: string, named = false): string | null {
   const address = text.trim();
-  if (address === '' || /\s/.test(address)) return null;
+  if (address === '') return null;
+  if (!named) {
+    const c = address.charCodeAt(0);
+    // Quick bail-out for the common case of plain text that cannot be a URL or mailto.
+    if (!address.includes(':') && c !== 119 && c !== 87) return null;
+  }
+  if (/\s/.test(address)) return null;
   if (SCHEME.test(address)) return OPENABLE.test(address) ? address : null;
   if (/^www\.[^.\s]+\.[^\s]+$/i.test(address)) return `https://${address}`;
   if (named && /^[^./\s]+(\.[^./\s]+)+(\/\S*)?$/.test(address)) return `https://${address}`;

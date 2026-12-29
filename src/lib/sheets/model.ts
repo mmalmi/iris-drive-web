@@ -73,149 +73,56 @@
  * cell's style, one width.
  */
 import * as Y from 'yjs';
-import type { Rect } from './address';
 import { browserLocale, localeFor, type NumberLocale } from './format';
-import { Axis } from './axis';
+import {
+  DEFAULT_COLS,
+  DEFAULT_ROW_HEIGHT,
+  DEFAULT_ROWS,
+  LOCAL_ORIGIN,
+  MAX_COLS,
+  MAX_ROWS,
+  MIN_COL_WIDTH,
+  MIN_ROW_HEIGHT,
+  SHEET_PARTS,
+  Sheet,
+  cellKey,
+  decodeRaw,
+  encodeText,
+  isFormula,
+  isMapEmpty,
+  newId,
+  type CellRaw,
+  type SheetPart,
+} from './sheet';
+import { isSafeBorder, isSafeHexColor, sanitizeCellStyle, type BorderSide, type CellStyle, type StylePatch } from './styles';
+
+export {
+  DEFAULT_COLS,
+  DEFAULT_ROW_HEIGHT,
+  DEFAULT_ROWS,
+  LOCAL_ORIGIN,
+  MAX_COLS,
+  MAX_ROWS,
+  MIN_COL_WIDTH,
+  MIN_ROW_HEIGHT,
+  Sheet,
+  cellKey,
+  decodeRaw,
+  encodeText,
+  isFormula,
+  isMapEmpty,
+  isSafeBorder,
+  isSafeHexColor,
+  newId,
+  sanitizeCellStyle,
+  type BorderSide,
+  type CellRaw,
+  type CellStyle,
+  type StylePatch,
+};
 
 const FORMAT_VERSION = 1;
-/** Transaction origin of this person's own edits; undo steps through these only. */
-export const LOCAL_ORIGIN = 'sheet-edit';
 const SETUP_ORIGIN = 'sheet-setup';
-
-export const DEFAULT_ROWS = 1000;
-export const DEFAULT_COLS = 26;
-const DEFAULT_COL_WIDTH = 100;
-export const DEFAULT_ROW_HEIGHT = 24;
-export const MIN_COL_WIDTH = 24;
-export const MIN_ROW_HEIGHT = 16;
-/** Sheets stop growing here; beyond it a browser tab struggles. */
-export const MAX_ROWS = 100_000;
-export const MAX_COLS = 2_000;
-
-export type CellRaw = number | string | boolean;
-
-/**
- * How a cell looks. As stored, 0 and "" switch a property off where the row
- * or column has it on; `Sheet.styleAt` gives the outcome without them.
- */
-export interface CellStyle {
-  /** Bold, italic, strikethrough, underline. */
-  b?: 0 | 1;
-  i?: 0 | 1;
-  s?: 0 | 1;
-  u?: 0 | 1;
-  /** Text colour and fill colour, as #rrggbb. */
-  c?: string;
-  bg?: string;
-  /** Alignment: left, centre, right. */
-  a?: 'l' | 'c' | 'r' | '';
-  /** Wrap long text onto more lines. */
-  w?: 0 | 1;
-  /** Number format pattern (see format.ts). */
-  nf?: string;
-  /** Font size in points; 10 when not set. */
-  fs?: number;
-  /** Vertical alignment: top, middle; bottom when not set. */
-  va?: 't' | 'm' | 'b' | '';
-  /**
-   * Borders on the top, bottom, left and right side: a line kind and a
-   * colour, as "s#000000" (see borders.ts). The line between two cells shows
-   * when either of them has it.
-   */
-  bt?: string;
-  bb?: string;
-  bl?: string;
-  br?: string;
-}
-
-/** A change to a style: a value sets a property, null clears it. */
-export type StylePatch = { [K in keyof CellStyle]?: CellStyle[K] | null };
-
-/** Every style property, for clearing them all. */
-const STYLE_PROPS: Array<keyof CellStyle> = ['b', 'i', 's', 'u', 'c', 'bg', 'a', 'w', 'nf', 'fs', 'va', 'bt', 'bb', 'bl', 'br'];
-const TEXT_PROPS = new Set<keyof CellStyle>(['c', 'bg', 'a', 'nf', 'va', 'bt', 'bb', 'bl', 'br']);
-export type BorderSide = 'bt' | 'bb' | 'bl' | 'br';
-
-const EMPTY_STYLE: CellStyle = Object.freeze({});
-const SAFE_HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
-const SAFE_BORDER = /^[smkdo](?:#(?:[0-9a-f]{3}|[0-9a-f]{6}))?$/i;
-
-export function isSafeHexColor(value: unknown): value is string {
-  return typeof value === 'string' && SAFE_HEX_COLOR.test(value);
-}
-
-export function isSafeBorder(value: unknown): value is string {
-  return typeof value === 'string' && SAFE_BORDER.test(value);
-}
-
-/** Keeps only known CellStyle properties with validated values. */
-export function sanitizeCellStyle(raw: unknown): CellStyle {
-  if (!raw || typeof raw !== 'object') return {};
-  const src = raw as Record<string, unknown>;
-  const out: CellStyle = {};
-  if (src.b === 1) out.b = 1;
-  if (src.i === 1) out.i = 1;
-  if (src.s === 1) out.s = 1;
-  if (src.u === 1) out.u = 1;
-  if (src.w === 1) out.w = 1;
-  if (isSafeHexColor(src.c)) out.c = src.c;
-  if (isSafeHexColor(src.bg)) out.bg = src.bg;
-  if (src.a === 'l' || src.a === 'c' || src.a === 'r') out.a = src.a;
-  if (src.va === 't' || src.va === 'm' || src.va === 'b') out.va = src.va;
-  if (typeof src.fs === 'number' && Number.isFinite(src.fs) && src.fs >= 4 && src.fs <= 200) out.fs = src.fs;
-  if (isSafeBorder(src.bt)) out.bt = src.bt;
-  if (isSafeBorder(src.bb)) out.bb = src.bb;
-  if (isSafeBorder(src.bl)) out.bl = src.bl;
-  if (isSafeBorder(src.br)) out.br = src.br;
-  if (typeof src.nf === 'string' && src.nf.length > 0 && src.nf.length <= 256) out.nf = src.nf;
-  return out;
-}
-
-function sanitizeStylePatch(patch: StylePatch): StylePatch {
-  const out: StylePatch = {};
-  for (const prop of STYLE_PROPS) {
-    if (!Object.hasOwn(patch, prop)) continue;
-    const value = patch[prop];
-    if (value === null || value === 0 || value === '') {
-      (out as Record<string, unknown>)[prop] = value;
-      continue;
-    }
-    const checked = sanitizeCellStyle({ [prop]: value })[prop];
-    if (checked !== undefined) (out as Record<string, unknown>)[prop] = checked;
-  }
-  return out;
-}
-
-export function newId(): string {
-  const bytes = new Uint8Array(7);
-  crypto.getRandomValues(bytes);
-  let id = '';
-  for (const byte of bytes) id += (byte % 36).toString(36);
-  return id;
-}
-
-export function cellKey(rowId: string, colId: string): string {
-  return `${rowId}:${colId}`;
-}
-
-/** Text as the cells map stores it. */
-export function encodeText(text: string): string {
-  return text.startsWith('=') || text.startsWith("'") ? `'${text}` : text;
-}
-
-export function isFormula(raw: unknown): raw is string {
-  return typeof raw === 'string' && raw.length > 1 && raw.startsWith('=');
-}
-
-/** The value a stored entry stands for, when it is not a formula. */
-export function decodeRaw(raw: CellRaw | undefined): number | string | boolean | null {
-  if (raw === undefined) return null;
-  if (typeof raw === 'string' && raw.startsWith("'")) return raw.slice(1);
-  return raw;
-}
-
-type SheetPart = 'rows' | 'cols' | 'cells' | 'styles' | 'props' | 'objects' | 'rules' | 'notes';
-const SHEET_PARTS: SheetPart[] = ['rows', 'cols', 'cells', 'styles', 'props', 'objects', 'rules', 'notes'];
 
 /** What one transaction changed, for whoever redraws or recalculates. */
 export interface SheetChange {
@@ -240,564 +147,6 @@ export interface BookChange {
   bySheet: Map<string, SheetChange>;
   /** Made by this person here, rather than loaded or received. */
   local: boolean;
-}
-
-export class Sheet {
-  readonly id: string;
-  readonly rowOrder: Y.Array<string>;
-  readonly colOrder: Y.Array<string>;
-  readonly cells: Y.Map<CellRaw>;
-  readonly styles: Y.Map<CellStyle>;
-  readonly props: Y.Map<unknown>;
-  readonly objects: Y.Map<unknown>;
-  readonly rules: Y.Map<unknown>;
-  readonly notes: Y.Map<unknown>;
-  readonly rows = new Axis();
-  readonly cols = new Axis();
-  private readonly doc: Y.Doc;
-  private styleCache = new Map<string, CellStyle>();
-  private used: Rect | null | undefined;
-  private mergeList: Array<Rect & { key: string }> | null = null;
-  private mergeIndex: Map<number, Rect[]> | null = null;
-  private bordered: boolean | null = null;
-
-  constructor(doc: Y.Doc, id: string) {
-    this.doc = doc;
-    this.id = id;
-    this.rowOrder = doc.getArray(`${id}:rows`);
-    this.colOrder = doc.getArray(`${id}:cols`);
-    this.cells = doc.getMap(`${id}:cells`);
-    this.styles = doc.getMap(`${id}:styles`);
-    this.props = doc.getMap(`${id}:props`);
-    this.objects = doc.getMap(`${id}:objects`);
-    this.rules = doc.getMap(`${id}:rules`);
-    this.notes = doc.getMap(`${id}:notes`);
-    this.rebuildAxes();
-  }
-
-  get types(): Y.AbstractType<unknown>[] {
-    return [this.rowOrder, this.colOrder, this.cells, this.styles, this.props, this.objects, this.rules, this.notes] as Y.AbstractType<unknown>[];
-  }
-
-  rebuildAxes(): void {
-    this.rows.rebuild(this.rowOrder.toArray(), id => this.props.get(`xr:${id}`) === true, this.notedPlace(this.rowOrder, 'mr:'));
-    this.cols.rebuild(this.colOrder.toArray(), id => this.props.get(`xc:${id}`) === true, this.notedPlace(this.colOrder, 'mc:'));
-    this.used = undefined;
-    this.forgetMerges();
-  }
-
-  /** Where the note left by the last move of a row or column says it is listed. */
-  private notedPlace(order: Y.Array<string>, prefix: string): (id: string) => number | undefined {
-    return (id) => {
-      const note = this.props.get(`${prefix}${id}`);
-      if (!Array.isArray(note) || note.length !== 2) return undefined;
-      const place = Y.createAbsolutePositionFromRelativePosition(
-        Y.createRelativePositionFromJSON({ item: { client: note[0], clock: note[1] } }),
-        this.doc,
-      );
-      return place && place.type === order ? place.index : undefined;
-    };
-  }
-
-  forgetCaches(part: SheetPart): void {
-    if (part === 'styles') {
-      this.styleCache.clear();
-      this.bordered = null;
-    }
-    if (part === 'cells') this.used = undefined;
-    if (part === 'props') this.forgetMerges();
-  }
-
-  private forgetMerges(): void {
-    this.mergeList = null;
-    this.mergeIndex = null;
-  }
-
-  private transact(run: () => void): void {
-    this.doc.transact(run, LOCAL_ORIGIN);
-  }
-
-  // --- Cells ---
-
-  rawAt(row: number, col: number): CellRaw | undefined {
-    const rowId = this.rows.ids[row];
-    const colId = this.cols.ids[col];
-    return rowId === undefined || colId === undefined ? undefined : this.cells.get(cellKey(rowId, colId));
-  }
-
-  isEmpty(row: number, col: number): boolean {
-    return this.rawAt(row, col) === undefined;
-  }
-
-  setRaw(row: number, col: number, raw: CellRaw | null): void {
-    const rowId = this.rows.ids[row];
-    const colId = this.cols.ids[col];
-    if (rowId === undefined || colId === undefined) return;
-    const key = cellKey(rowId, colId);
-    this.transact(() => {
-      if (raw === null || raw === '') {
-        if (this.cells.has(key)) this.cells.delete(key);
-      } else if (this.cells.get(key) !== raw) {
-        this.cells.set(key, raw);
-      }
-    });
-    this.used = undefined;
-  }
-
-  /** The smallest rectangle holding every cell with content, or null for an empty sheet. */
-  usedRect(): Rect | null {
-    if (this.used !== undefined) return this.used;
-    let r2 = -1;
-    let c2 = -1;
-    for (const key of this.cells.keys()) {
-      const at = key.indexOf(':');
-      const row = this.rows.indexOf(key.slice(0, at));
-      const col = this.cols.indexOf(key.slice(at + 1));
-      if (row < 0 || col < 0) continue;
-      if (row > r2) r2 = row;
-      if (col > c2) c2 = col;
-    }
-    this.used = r2 < 0 ? null : { r1: 0, c1: 0, r2, c2 };
-    return this.used;
-  }
-
-  // --- Looks ---
-
-  /** How the cell looks: its own style over its row's over its column's. */
-  styleAt(row: number, col: number): CellStyle {
-    const rowId = this.rows.ids[row];
-    const colId = this.cols.ids[col];
-    if (rowId === undefined || colId === undefined) return EMPTY_STYLE;
-    const key = cellKey(rowId, colId);
-    let style = this.styleCache.get(key);
-    if (style) return style;
-    const own = this.styles.get(key);
-    const ofRow = this.styles.get(`${rowId}:`);
-    const ofCol = this.styles.get(`:${colId}`);
-    const layers = [ofCol, ofRow, own].filter(Boolean) as CellStyle[];
-    if (layers.length === 0) {
-      style = EMPTY_STYLE;
-    } else {
-      // What is left after a property switched off above a layer that had it on.
-      const merged: Record<string, unknown> = {};
-      for (const layer of layers) {
-        if (!layer || typeof layer !== 'object') continue;
-        for (const prop of STYLE_PROPS) {
-          if (Object.hasOwn(layer, prop) && layer[prop] !== undefined) merged[prop] = layer[prop];
-        }
-      }
-      for (const prop of Object.keys(merged)) if (merged[prop] === 0 || merged[prop] === '') delete merged[prop];
-      style = sanitizeCellStyle(merged);
-    }
-    if (this.styleCache.size > 50_000) this.styleCache.clear();
-    this.styleCache.set(key, style);
-    return style;
-  }
-
-  private writeStyle(key: string, style: CellStyle): void {
-    if (this.styleCache.size > 0) this.styleCache.clear();
-    if (Object.keys(style).length === 0) {
-      if (this.styles.has(key)) this.styles.delete(key);
-    } else {
-      this.styles.set(key, style);
-    }
-  }
-
-  /**
-   * Changes how cells look. `scope` says whether the rectangle stands for
-   * whole rows, whole columns or the whole sheet, which are then styled as
-   * such rather than cell by cell.
-   */
-  patchStyle(rect: Rect, rawPatch: StylePatch, scope: 'cells' | 'rows' | 'cols' | 'all' = 'cells'): void {
-    const patch = sanitizeStylePatch(rawPatch);
-    const props = Object.keys(patch) as Array<keyof CellStyle>;
-    if (props.length === 0) return;
-    const off = (prop: keyof CellStyle): 0 | '' => (TEXT_PROPS.has(prop) ? '' : 0);
-    const isOn = (value: unknown) => value !== undefined && value !== null && value !== 0 && value !== '';
-    /** Applies the patch to one stored style, given what shows through from underneath. */
-    const apply = (current: CellStyle | undefined, below: CellStyle | undefined): CellStyle => {
-      const next: Record<string, unknown> = { ...current };
-      for (const prop of props) {
-        const value = patch[prop];
-        if (value === null || value === undefined || !isOn(value)) {
-          if (below && isOn(below[prop])) next[prop] = off(prop);
-          else delete next[prop];
-        } else if (below && below[prop] === value) {
-          delete next[prop];
-        } else {
-          next[prop] = value;
-        }
-      }
-      return next as CellStyle;
-    };
-    const drop = (current: CellStyle): CellStyle => {
-      const next: Record<string, unknown> = { ...current };
-      for (const prop of props) delete next[prop];
-      return next as CellStyle;
-    };
-
-    this.transact(() => {
-      if (scope === 'cells') {
-        for (let row = rect.r1; row <= rect.r2; row += 1) {
-          const rowId = this.rows.ids[row];
-          const ofRow = this.styles.get(`${rowId}:`);
-          for (let col = rect.c1; col <= rect.c2; col += 1) {
-            const colId = this.cols.ids[col];
-            const ofCol = this.styles.get(`:${colId}`);
-            const below = ofRow && ofCol ? { ...ofCol, ...ofRow } : ofRow ?? ofCol;
-            const key = cellKey(rowId, colId);
-            this.writeStyle(key, apply(this.styles.get(key), below));
-          }
-        }
-        return;
-      }
-
-      const rowIds = new Set(scope === 'rows' ? this.rows.ids.slice(rect.r1, rect.r2 + 1) : []);
-      const colIds = new Set(scope === 'cols' ? this.cols.ids.slice(rect.c1, rect.c2 + 1) : scope === 'all' ? this.cols.ids : []);
-      const styledRows: string[] = [];
-      // Cells and rows that had their own say on these properties give it up.
-      for (const [key, style] of [...this.styles.entries()]) {
-        const at = key.indexOf(':');
-        const rowId = key.slice(0, at);
-        const colId = key.slice(at + 1);
-        if (rowId && colId) {
-          if (scope === 'all' || rowIds.has(rowId) || colIds.has(colId)) this.writeStyle(key, drop(style));
-        } else if (rowId && !colId) {
-          if (scope === 'all') this.writeStyle(key, drop(style));
-          else if (scope === 'cols' && props.some(prop => style[prop] !== undefined)) styledRows.push(rowId);
-        }
-      }
-      if (scope === 'rows') {
-        const anyColumnHas = (prop: keyof CellStyle) => this.cols.ids.some(colId => isOn(this.styles.get(`:${colId}`)?.[prop]));
-        const below: CellStyle = {};
-        for (const prop of props) if (anyColumnHas(prop)) (below as Record<string, unknown>)[prop] = 1;
-        for (const rowId of rowIds) {
-          const next: Record<string, unknown> = { ...this.styles.get(`${rowId}:`) };
-          for (const prop of props) {
-            const value = patch[prop];
-            if (isOn(value)) next[prop] = value;
-            else if (isOn(below[prop])) next[prop] = off(prop);
-            else delete next[prop];
-          }
-          this.writeStyle(`${rowId}:`, next as CellStyle);
-        }
-        return;
-      }
-      for (const colId of colIds) {
-        this.writeStyle(`:${colId}`, apply(this.styles.get(`:${colId}`), undefined));
-        // A styled row would hide the column's new look where they cross.
-        for (const rowId of styledRows) {
-          const key = cellKey(rowId, colId);
-          const ofRow = this.styles.get(`${rowId}:`);
-          const next: Record<string, unknown> = { ...this.styles.get(key) };
-          for (const prop of props) {
-            if (ofRow?.[prop] === undefined) continue;
-            const wanted = isOn(patch[prop]) ? patch[prop] : off(prop);
-            const rowSaysSame = isOn(ofRow[prop]) ? ofRow[prop] === wanted : !isOn(wanted);
-            if (rowSaysSame) delete next[prop];
-            else next[prop] = wanted;
-          }
-          this.writeStyle(key, next as CellStyle);
-        }
-      }
-    });
-  }
-
-  /** Removes every look from the cells, rows or columns the rectangle stands for. */
-  clearStyle(rect: Rect, scope: 'cells' | 'rows' | 'cols' | 'all' = 'cells'): void {
-    const patch: StylePatch = {};
-    for (const prop of STYLE_PROPS) (patch as Record<string, null>)[prop] = null;
-    this.patchStyle(rect, patch, scope);
-  }
-
-  /** Whether any cell, row or column has a border, so drawing can skip looking. */
-  hasBorders(): boolean {
-    if (this.bordered === null) {
-      this.bordered = false;
-      for (const style of this.styles.values()) {
-        if (style.bt || style.bb || style.bl || style.br) {
-          this.bordered = true;
-          break;
-        }
-      }
-    }
-    return this.bordered;
-  }
-
-  /** The line along one side of a cell: its own, or the one its neighbour has on the side they share. */
-  borderAt(row: number, col: number, side: BorderSide): string | undefined {
-    const own = this.styleAt(row, col)[side];
-    if (own) return own;
-    switch (side) {
-      case 'bt': return row > 0 ? this.styleAt(row - 1, col).bb : undefined;
-      case 'bb': return this.styleAt(row + 1, col).bt;
-      case 'bl': return col > 0 ? this.styleAt(row, col - 1).br : undefined;
-      default: return this.styleAt(row, col + 1).bl;
-    }
-  }
-
-  // --- Merged cells ---
-
-  /** The merged blocks, in order from the top left; overlapping ones give way to the earlier. */
-  merges(): Array<Rect & { key: string }> {
-    if (this.mergeList) return this.mergeList;
-    const found: Array<Rect & { key: string }> = [];
-    for (const [key, value] of this.props.entries()) {
-      if (!key.startsWith('m:') || typeof value !== 'string') continue;
-      const [rowId, colId] = key.slice(2).split(':');
-      const [endRow, endCol] = value.split(':');
-      const rows = this.rows.span(rowId, endRow);
-      const cols = this.cols.span(colId, endCol);
-      if (!rows || !cols || (rows[0] === rows[1] && cols[0] === cols[1])) continue;
-      found.push({ r1: rows[0], r2: rows[1], c1: cols[0], c2: cols[1], key });
-    }
-    found.sort((a, b) => a.r1 - b.r1 || a.c1 - b.c1 || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-    const kept: Array<Rect & { key: string }> = [];
-    for (const merge of found) {
-      if (!kept.some(other => other.r1 <= merge.r2 && merge.r1 <= other.r2 && other.c1 <= merge.c2 && merge.c1 <= other.c2)) kept.push(merge);
-    }
-    this.mergeList = kept;
-    return kept;
-  }
-
-  /** The merged block a cell belongs to, or null. */
-  mergeAt(row: number, col: number): Rect | null {
-    if (!this.mergeIndex) {
-      const index = new Map<number, Rect[]>();
-      for (const merge of this.merges()) {
-        for (let r = merge.r1; r <= merge.r2; r += 1) {
-          const list = index.get(r);
-          if (list) list.push(merge);
-          else index.set(r, [merge]);
-        }
-      }
-      this.mergeIndex = index;
-    }
-    const list = this.mergeIndex.get(row);
-    if (!list) return null;
-    for (const merge of list) if (col >= merge.c1 && col <= merge.c2) return merge;
-    return null;
-  }
-
-  /** The rectangle grown until it cuts no merged block in two. */
-  withMerges(rect: Rect): Rect {
-    const merges = this.merges();
-    if (merges.length === 0) return rect;
-    const out = { ...rect };
-    for (let grown = true; grown;) {
-      grown = false;
-      for (const merge of merges) {
-        if (merge.r1 > out.r2 || merge.r2 < out.r1 || merge.c1 > out.c2 || merge.c2 < out.c1) continue;
-        if (merge.r1 < out.r1 || merge.r2 > out.r2 || merge.c1 < out.c1 || merge.c2 > out.c2) {
-          out.r1 = Math.min(out.r1, merge.r1);
-          out.r2 = Math.max(out.r2, merge.r2);
-          out.c1 = Math.min(out.c1, merge.c1);
-          out.c2 = Math.max(out.c2, merge.c2);
-          grown = true;
-        }
-      }
-    }
-    return out;
-  }
-
-  /** Removes the merges that overlap a rectangle. */
-  unmerge(rect: Rect): void {
-    const doomed = this.merges().filter(m => m.r1 <= rect.r2 && rect.r1 <= m.r2 && m.c1 <= rect.c2 && rect.c1 <= m.c2);
-    if (doomed.length === 0) return;
-    this.transact(() => {
-      for (const merge of doomed) this.props.delete(merge.key);
-    });
-    this.forgetMerges();
-  }
-
-  /**
-   * Merges a rectangle into one cell, or each of its rows (`across`) or
-   * columns (`down`) into one. Only the first cell of each keeps its content.
-   * Returns whether content was dropped.
-   */
-  merge(rect: Rect, how: 'all' | 'across' | 'down' = 'all'): boolean {
-    const blocks: Rect[] = how === 'across'
-      ? Array.from({ length: rect.r2 - rect.r1 + 1 }, (_unused, k) => ({ ...rect, r1: rect.r1 + k, r2: rect.r1 + k }))
-      : how === 'down'
-        ? Array.from({ length: rect.c2 - rect.c1 + 1 }, (_unused, k) => ({ ...rect, c1: rect.c1 + k, c2: rect.c1 + k }))
-        : [rect];
-    let dropped = false;
-    this.transact(() => {
-      this.unmerge(rect);
-      for (const block of blocks) {
-        if (block.r1 === block.r2 && block.c1 === block.c2) continue;
-        for (let row = block.r1; row <= block.r2; row += 1) {
-          for (let col = block.c1; col <= block.c2; col += 1) {
-            if ((row !== block.r1 || col !== block.c1) && !this.isEmpty(row, col)) {
-              dropped = true;
-              this.setRaw(row, col, null);
-            }
-          }
-        }
-        const key = `m:${this.rows.ids[block.r1]}:${this.cols.ids[block.c1]}`;
-        this.props.set(key, `${this.rows.ids[block.r2]}:${this.cols.ids[block.c2]}`);
-      }
-    });
-    this.forgetMerges();
-    return dropped;
-  }
-
-  // --- Sizes ---
-
-  colWidth(col: number): number {
-    const raw = this.props.get(`w:${this.cols.ids[col]}`);
-    return typeof raw === 'number' && Number.isFinite(raw) ? Math.min(10_000, Math.max(MIN_COL_WIDTH, Math.round(raw))) : DEFAULT_COL_WIDTH;
-  }
-
-  /** The height someone gave the row, or undefined when it follows its content. */
-  rowHeight(row: number): number | undefined {
-    const raw = this.props.get(`h:${this.rows.ids[row]}`);
-    return typeof raw === 'number' && Number.isFinite(raw) ? Math.min(10_000, Math.max(MIN_ROW_HEIGHT, Math.round(raw))) : undefined;
-  }
-
-  setColWidth(from: number, to: number, width: number | null): void {
-    this.transact(() => {
-      for (let col = from; col <= to; col += 1) {
-        const key = `w:${this.cols.ids[col]}`;
-        if (width === null) this.props.delete(key);
-        else this.props.set(key, Math.max(MIN_COL_WIDTH, Math.round(width)));
-      }
-    });
-  }
-
-  setRowHeight(from: number, to: number, height: number | null): void {
-    this.transact(() => {
-      for (let row = from; row <= to; row += 1) {
-        const key = `h:${this.rows.ids[row]}`;
-        if (height === null) this.props.delete(key);
-        else this.props.set(key, Math.max(MIN_ROW_HEIGHT, Math.round(height)));
-      }
-    });
-  }
-
-  /** Positions of the rows, or of the columns, that someone has hidden. */
-  hidden(axis: 'row' | 'col'): Set<number> {
-    const out = new Set<number>();
-    const prefix = axis === 'row' ? 'hr:' : 'hc:';
-    const live = axis === 'row' ? this.rows : this.cols;
-    for (const [key, value] of this.props.entries()) {
-      if (value !== true || !key.startsWith(prefix)) continue;
-      const index = live.indexOf(key.slice(3));
-      if (index >= 0) out.add(index);
-    }
-    return out;
-  }
-
-  /** Hides or shows rows or columns. At least one always stays in view. */
-  setHidden(axis: 'row' | 'col', from: number, to: number, hide: boolean): void {
-    const live = axis === 'row' ? this.rows : this.cols;
-    const prefix = axis === 'row' ? 'hr:' : 'hc:';
-    const already = this.hidden(axis);
-    this.transact(() => {
-      for (let index = from; index <= to; index += 1) {
-        const key = `${prefix}${live.ids[index]}`;
-        if (!hide) this.props.delete(key);
-        else if (already.size + 1 < live.length && !already.has(index)) {
-          this.props.set(key, true);
-          already.add(index);
-        }
-      }
-    });
-  }
-
-  get freezeRows(): number {
-    const raw = this.props.get('freezeRows');
-    const n = typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
-    return Math.min(n, Math.max(0, this.rows.length - 1));
-  }
-
-  get freezeCols(): number {
-    const raw = this.props.get('freezeCols');
-    const n = typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
-    return Math.min(n, Math.max(0, this.cols.length - 1));
-  }
-
-  setFreeze(rows: number, cols: number): void {
-    this.transact(() => {
-      if (rows > 0) this.props.set('freezeRows', rows);
-      else this.props.delete('freezeRows');
-      if (cols > 0) this.props.set('freezeCols', cols);
-      else this.props.delete('freezeCols');
-    });
-  }
-
-  // --- Rows and columns ---
-
-  private axisParts(axis: 'row' | 'col') {
-    return axis === 'row'
-      ? { order: this.rowOrder, live: this.rows, gone: 'xr:', limit: MAX_ROWS }
-      : { order: this.colOrder, live: this.cols, gone: 'xc:', limit: MAX_COLS };
-  }
-
-  /** Adds `count` rows or columns before position `at` and returns how many were added. */
-  insert(axis: 'row' | 'col', at: number, count: number): number {
-    const { order, live, limit } = this.axisParts(axis);
-    const room = Math.max(0, Math.min(count, limit - live.length));
-    if (room === 0) return 0;
-    const ids = Array.from({ length: room }, newId);
-    this.transact(() => {
-      const before = live.ids[at];
-      const listed = order.toArray();
-      const index = before === undefined ? listed.length : listed.indexOf(before);
-      order.insert(index, ids);
-    });
-    // Positions are right at once, also for a caller in the middle of a larger step.
-    this.rebuildAxes();
-    return room;
-  }
-
-  /** Deletes rows or columns, emptying their cells. At least one always stays. */
-  remove(axis: 'row' | 'col', from: number, count: number): void {
-    const { live, gone } = this.axisParts(axis);
-    const ids = live.ids.slice(from, from + Math.min(count, live.length - 1));
-    if (ids.length === 0) return;
-    const doomed = new Set(ids);
-    this.transact(() => {
-      for (const map of [this.cells, this.styles] as Array<Y.Map<unknown>>) {
-        for (const key of [...map.keys()]) {
-          const at = key.indexOf(':');
-          if (doomed.has(axis === 'row' ? key.slice(0, at) : key.slice(at + 1))) map.delete(key);
-        }
-      }
-      for (const id of ids) {
-        this.props.set(`${gone}${id}`, true);
-        this.props.delete(`${axis === 'row' ? 'h' : 'w'}:${id}`);
-        this.props.delete(`${axis === 'row' ? 'hr' : 'hc'}:${id}`);
-      }
-    });
-    this.styleCache.clear();
-    this.rebuildAxes();
-  }
-
-  /** Moves `count` rows or columns starting at `from` so they sit before the one now at `to`. */
-  move(axis: 'row' | 'col', from: number, count: number, to: number): void {
-    const { order, live } = this.axisParts(axis);
-    if (to >= from && to <= from + count) return;
-    const ids = live.ids.slice(from, from + count);
-    const moving = new Set(ids);
-    const target = live.ids[to];
-    const note = axis === 'row' ? 'mr:' : 'mc:';
-    this.transact(() => {
-      const listed = order.toArray();
-      for (let index = listed.length - 1; index >= 0; index -= 1) {
-        if (moving.has(listed[index])) order.delete(index, 1);
-      }
-      const remaining = order.toArray();
-      const at = target === undefined ? remaining.length : remaining.indexOf(target);
-      order.insert(at, ids);
-      // Which place counts, should another device move the same rows at once.
-      ids.forEach((id, offset) => {
-        const item = Y.createRelativePositionFromTypeIndex(order, at + offset).item;
-        if (item) this.props.set(`${note}${id}`, [item.client, item.clock]);
-      });
-    });
-    this.rebuildAxes();
-  }
 }
 
 export interface SheetInfo {
@@ -1002,7 +351,6 @@ export class Book {
       if (!owner) continue;
       const { sheet, part } = owner;
       const found = entry(sheet);
-      sheet.forgetCaches(part);
       if (part === 'cells') {
         for (const key of keys) if (key !== null) found.cells.add(key);
       } else if (part === 'styles') {
@@ -1018,7 +366,15 @@ export class Book {
         }
       }
     }
-    for (const [id, found] of change.bySheet) if (found.axes) this.sheet(id).rebuildAxes();
+    for (const [id, found] of change.bySheet) {
+      const sheet = this.sheet(id);
+      if (found.axes) sheet.rebuildAxes();
+      if (found.styles) sheet.forgetCaches('styles');
+      if (found.props) sheet.forgetCaches('props');
+      if (found.rules) sheet.forgetCaches('rules');
+      if (found.notes) sheet.forgetCaches('notes');
+      if (found.cells.size > 0) sheet.forgetCaches('cells', found.axes ? undefined : found.cells);
+    }
     if (!change.sheets && change.bySheet.size === 0) return;
     for (const listener of [...this.listeners]) listener(change);
   };

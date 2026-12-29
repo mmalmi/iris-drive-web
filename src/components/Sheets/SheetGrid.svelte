@@ -6,29 +6,12 @@
    */
   import { onMount, tick } from 'svelte';
   import type { CellPos } from '../../lib/sheets/address';
-  import {
-    autoFitColumn,
-    fillDownToNeighbours,
-    fillInto,
-    moveSelectedTo,
-    resizeFrom,
-  } from '../../lib/sheets/commands';
+  import { autoFitColumn, fillDownToNeighbours, fillInto, moveSelectedTo, resizeFrom } from '../../lib/sheets/commands';
   import type { SheetController } from '../../lib/sheets/controller.svelte';
   import { buildLayout, editorCss, placeEditor, readTheme, type SizeOverride } from '../../lib/sheets/gridView';
   import {
-    HEADER_HEIGHT,
-    columnX,
-    dropPosition,
-    rowY,
-    filterButtonAt,
-    frozenHeight,
-    frozenWidth,
-    hitTest,
-    overFillHandle,
-    scrollToShow,
-    stretchTo,
-    type Hit,
-    type Viewport,
+    HEADER_HEIGHT, columnX, dropPosition, rowY, filterButtonAt, frozenHeight, frozenWidth,
+    hitTest, overFillHandle, scrollToShow, stretchTo, type Hit, type Viewport,
   } from '../../lib/sheets/layout';
   import { MIN_COL_WIDTH, MIN_ROW_HEIGHT } from '../../lib/sheets/model';
   import { drawGrid, type GridTheme } from '../../lib/sheets/render';
@@ -155,9 +138,10 @@
   // --- Drawing ---
 
   let frame = 0;
+  let canvasCtx = $derived(canvas?.getContext('2d') ?? null);
   function draw(): void {
     frame = 0;
-    const context = canvas?.getContext('2d');
+    const context = canvasCtx;
     if (!context || !view || !theme || !canvas) return;
     const edit = ctl.edit;
     const copied = ctl.copied && ctl.copied.sheetId === ctl.sheetId ? ctl.copied.rect : null;
@@ -739,7 +723,7 @@
       {#if view && theme}
         <ObjectLayer
           {ctl}
-          view={{ ...view, scrollX, scrollY }}
+          {view}
           background={theme.sheet}
           {dark}
           touch={touchMode}

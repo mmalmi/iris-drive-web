@@ -19,6 +19,15 @@ import type { NumberLocale } from '../format';
 import type { Node } from './parser';
 import type { RefSpec } from './tokens';
 
+export interface GroupStats {
+  count: number;
+  sum: number;
+  numCount: number;
+  min: number;
+  max: number;
+  error: SheetError | null;
+}
+
 /** What the calculation needs from the spreadsheet around it. */
 export interface EvalHost {
   /** Where a reference points now, or the error to show when it points nowhere. */
@@ -28,6 +37,12 @@ export interface EvalHost {
   named?(name: string): { sheetId: string; rect: Rect } | SheetError | null;
   /** How the spreadsheet writes numbers, dates and month names. */
   locale?(): NumberLocale;
+  /** The smallest rectangle from A1 holding every non-empty or spilled cell on `sheetId`. */
+  usedBounds?(sheetId: string): Rect | null;
+  /** Indexed exact-match lookup on a 1D slice of a sheet; undefined to fall back to scanning. */
+  findExact?(sheetId: string, top: number, left: number, length: number, vertical: boolean, key: Scalar, backwards: boolean): number | undefined;
+  /** Indexed exact-match conditional aggregate on a sheet range; undefined to fall back to scanning. */
+  conditionalStats?(criteria: RangeMatrix, values: RangeMatrix | null, key: Scalar): GroupStats | undefined;
   now(): Date;
   random(): number;
 }
@@ -186,6 +201,7 @@ function arithmetic(op: string, left: Scalar, right: Scalar): Scalar {
   }
   if (!Number.isFinite(result)) return err('#NUM!', 'The result is not a number that can be shown');
   if (op !== '+' && op !== '-') return result;
+  if (Number.isInteger(a) && Number.isInteger(b) && Math.abs(result) < 1e15) return result;
   // Sums of decimal fractions pick up noise in the last binary digits:
   // 0.1+0.2 should be 0.3, and 3.3-3.3 nothing at all.
   if (Math.abs(result) < Math.max(Math.abs(a), Math.abs(b)) * 1e-15) return 0;
@@ -227,6 +243,13 @@ class Evaluator implements FnContext {
         return new CellRange(this.host, target.sheetId, target.rect);
       }
       case 'un': {
+        if (this.arrayDepth === 0) {
+          const value = this.evaluateScalar(node.x);
+          if (isError(value)) return value;
+          const number = toNumber(value);
+          if (isError(number)) return number;
+          return node.op === '-' ? -number : number;
+        }
         return this.map1(this.evaluate(node.x), (value) => {
           if (isError(value)) return value;
           const number = toNumber(value);
@@ -235,17 +258,25 @@ class Evaluator implements FnContext {
         });
       }
       case 'pct':
+        if (this.arrayDepth === 0) {
+          const value = this.evaluateScalar(node.x);
+          const number = toNumber(value);
+          return isError(number) ? number : number / 100;
+        }
         return this.map1(this.evaluate(node.x), (value) => {
           const number = toNumber(value);
           return isError(number) ? number : number / 100;
         });
       case 'bin': {
+        if (this.arrayDepth === 0) {
+          return arithmetic(node.op, this.evaluateScalar(node.l), this.evaluateScalar(node.r));
+        }
         const left = this.evaluate(node.l);
         const right = this.evaluate(node.r);
-        if (this.arrayDepth > 0 && (isMatrix(left) || isMatrix(right))) {
+        if (isMatrix(left) || isMatrix(right)) {
           return elementwise([left, right], ([a, b]) => arithmetic(node.op, a, b));
         }
-        return arithmetic(node.op, this.scalar(left), this.scalar(right));
+        return arithmetic(node.op, left, right);
       }
       case 'call':
         return this.call(node.name, node.args);
@@ -253,6 +284,22 @@ class Evaluator implements FnContext {
         return err('#ERROR!');
     }
   };
+
+  /** Evaluates a node directly to a scalar, skipping CellRange allocation for cell references. */
+  private evaluateScalar(node: Node): Scalar {
+    if (node.t === 'ref') {
+      const target = this.host.resolve(node.ref, this.scope.sheetId);
+      if (isError(target)) return target;
+      const { sheetId, rect } = target;
+      if (rect.r1 === rect.r2 && rect.c1 === rect.c2) return this.host.cell(sheetId, rect.r1, rect.c1);
+      if (sheetId === this.scope.sheetId) {
+        if (rect.c1 === rect.c2 && this.scope.row >= rect.r1 && this.scope.row <= rect.r2) return this.host.cell(sheetId, this.scope.row, rect.c1);
+        if (rect.r1 === rect.r2 && this.scope.col >= rect.c1 && this.scope.col <= rect.c2) return this.host.cell(sheetId, rect.r1, this.scope.col);
+      }
+      return this.host.cell(sheetId, rect.r1, rect.c1);
+    }
+    return this.scalar(this.evaluate(node));
+  }
 
   /** One value out of a range: the cell in the formula's own row or column, as other spreadsheets pick. */
   scalar = (value: Value): Scalar => {

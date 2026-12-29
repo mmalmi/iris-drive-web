@@ -11,7 +11,7 @@
 import { rectContains, type Rect } from './address';
 import type { Engine } from './engine';
 import { NUMBER_FORMATS, formatValue, parseInput, type NumberLocale } from './format';
-import { LOCAL_ORIGIN, isSafeHexColor, newId, sanitizeCellStyle, type CellStyle, type Sheet } from './model';
+import { LOCAL_ORIGIN, isMapEmpty, isSafeHexColor, newId, sanitizeCellStyle, type CellStyle, type Sheet } from './model';
 import { isError, type Scalar } from './values';
 
 export interface RangeIds {
@@ -116,15 +116,24 @@ export function rangeIds(sheet: Sheet, rect: Rect): RangeIds {
   return { r1: sheet.rows.ids[rect.r1], c1: sheet.cols.ids[rect.c1], r2: sheet.rows.ids[rect.r2], c2: sheet.cols.ids[rect.c2] };
 }
 
+const rulesCache = new WeakMap<Sheet, { ruleVersion: number; axisVersion: number; list: PlacedRule[] }>();
+
 /** The sheet's rules in order, with where their ranges are now. */
 export function listRules(sheet: Sheet): PlacedRule[] {
+  if (isMapEmpty(sheet.rules)) return [];
+  const cached = rulesCache.get(sheet);
+  if (cached && cached.ruleVersion === sheet.ruleVersion && cached.axisVersion === sheet.axisVersion) {
+    return cached.list;
+  }
   const out: PlacedRule[] = [];
   for (const [id, value] of sheet.rules.entries()) {
     if (!isRule(value)) continue;
     const rect = rangeRect(sheet, value.range);
     if (rect) out.push({ id, rule: sanitizeRule(value), rect });
   }
-  return out.sort((a, b) => a.rule.order - b.rule.order || (a.id < b.id ? -1 : 1));
+  out.sort((a, b) => a.rule.order - b.rule.order || (a.id < b.id ? -1 : 1));
+  rulesCache.set(sheet, { ruleVersion: sheet.ruleVersion, axisVersion: sheet.axisVersion, list: out });
+  return out;
 }
 
 export function addRule(sheet: Sheet, rule: RuleDraft): string {
@@ -160,13 +169,17 @@ function compare(value: Scalar, target: number | string | undefined): number | n
 }
 
 export function matches(when: Condition, value: Scalar, text: string): boolean {
-  const lower = text.toLowerCase();
-  const needle = String(when.a ?? '').toLowerCase();
   switch (when.kind) {
     case 'empty': return isBlank(value);
     case 'notEmpty': return !isBlank(value);
-    case 'contains': return needle !== '' && lower.includes(needle);
-    case 'notContains': return needle === '' || !lower.includes(needle);
+    case 'contains': {
+      const needle = String(when.a ?? '').toLowerCase();
+      return needle !== '' && text.toLowerCase().includes(needle);
+    }
+    case 'notContains': {
+      const needle = String(when.a ?? '').toLowerCase();
+      return needle === '' || !text.toLowerCase().includes(needle);
+    }
     default: break;
   }
   const first = compare(value, when.a);
@@ -281,9 +294,12 @@ export class RuleLooks {
         out = { ...own, bg };
         break;
       }
-      if (placed.rule.type === 'format' && matches(placed.rule.when, value, this.engine.textAt(this.sheet, row, col))) {
-        out = { ...own, ...placed.rule.style };
-        break;
+      if (placed.rule.type === 'format') {
+        const needsText = placed.rule.when.kind === 'contains' || placed.rule.when.kind === 'notContains';
+        if (matches(placed.rule.when, value, needsText ? this.engine.textAt(this.sheet, row, col) : '')) {
+          out = { ...own, ...placed.rule.style };
+          break;
+        }
       }
     }
     if (this.cache.size > 50_000) this.cache.clear();

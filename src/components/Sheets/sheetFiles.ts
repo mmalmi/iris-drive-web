@@ -8,6 +8,7 @@
 import { exportCsv, importCsv } from '../../lib/sheets/commands';
 import type { SheetController } from '../../lib/sheets/controller.svelte';
 import { NUMBER_FORMATS, browserLocale, formatValue, localeFor } from '../../lib/sheets/format';
+import { isMapEmpty } from '../../lib/sheets/model';
 import type { MenuItem } from './PopupMenu.svelte';
 import { saveFile } from '../../lib/saveFile';
 
@@ -42,7 +43,7 @@ export function isBlank(ctl: SheetController): boolean {
   const { sheets } = ctl.book;
   if (sheets.length !== 1) return sheets.length === 0;
   const sheet = ctl.book.sheet(sheets[0].id);
-  return sheet.cells.size === 0 && sheet.styles.size === 0 && sheet.props.size === 0;
+  return isMapEmpty(sheet.cells) && !sheet.hasStyles() && isMapEmpty(sheet.props);
 }
 
 /**

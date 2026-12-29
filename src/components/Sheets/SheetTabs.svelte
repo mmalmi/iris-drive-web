@@ -106,22 +106,47 @@
     if (!used) return null;
     const r2 = Math.min(rect.r2, used.r2);
     const c2 = Math.min(rect.c2, used.c2);
-    if ((r2 - rect.r1 + 1) * (c2 - rect.c1 + 1) > 200_000) return null;
+    if (r2 < rect.r1 || c2 < rect.c1) return null;
+    const area = (r2 - rect.r1 + 1) * (c2 - rect.c1 + 1);
+    if (area > 200_000) return null;
     let count = 0;
     let numbers = 0;
     let sum = 0;
     let format: string | undefined;
     const hidden = ctl.visibility.rows;
-    for (let row = rect.r1; row <= r2; row += 1) {
-      if (hidden.has(row)) continue;
-      for (let col = rect.c1; col <= c2; col += 1) {
+    if (sheet.cellCount() * 2 < area && ctl.engine.spillRects(sheet).length === 0) {
+      let firstRow = Infinity;
+      let firstCol = Infinity;
+      for (const key of sheet.cells.keys()) {
+        const at = key.indexOf(':');
+        const row = sheet.rows.indexOf(key.slice(0, at));
+        if (row < rect.r1 || row > r2 || hidden.has(row)) continue;
+        const col = sheet.cols.indexOf(key.slice(at + 1));
+        if (col < rect.c1 || col > c2) continue;
         const value = ctl.engine.valueAt(sheet, row, col);
         if (value === null || value === '') continue;
         count += 1;
         if (typeof value !== 'number') continue;
-        if (numbers === 0) format = ctl.engine.formatAt(sheet, row, col);
+        if (row < firstRow || (row === firstRow && col < firstCol)) {
+          firstRow = row;
+          firstCol = col;
+          format = ctl.engine.formatAt(sheet, row, col);
+        }
         numbers += 1;
         sum += value;
+      }
+    } else {
+      for (let row = rect.r1; row <= r2; row += 1) {
+        if (hidden.has(row)) continue;
+        for (let col = rect.c1; col <= c2; col += 1) {
+          const value = ctl.engine.valueAt(sheet, row, col);
+          if (value === null || value === '') continue;
+          count += 1;
+          if (typeof value !== 'number') continue;
+          if (numbers === 0) format = ctl.engine.formatAt(sheet, row, col);
+          numbers += 1;
+          sum += value;
+        }
       }
     }
     if (count < 2) return null;

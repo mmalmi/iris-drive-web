@@ -85,7 +85,7 @@ export function spillProblem<T>(book: Book, source: SpillSource, row: number, co
     if (r === row && c === col) return;
     if (!blocked || r < blocked.row || (r === blocked.row && c < blocked.col)) blocked = { row: r, col: c };
   };
-  if (rows * cols <= sheet.cells.size * 2) {
+  if (rows * cols <= sheet.cellCount() * 2) {
     for (let r = row; r <= area.r2 && !blocked; r += 1) {
       for (let c = col; c <= area.c2 && !blocked; c += 1) {
         if (sheet.cells.has(cellKey(sheet.rows.ids[r], sheet.cols.ids[c]))) block(r, c);

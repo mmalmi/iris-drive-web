@@ -15,13 +15,22 @@ export const DEFAULT_POINTS = 10;
 /** Room under the last line of text, and above the first. */
 export const TEXT_PAD_Y = 7;
 
+const DEFAULT_FONT = `${FONT_SIZE}px ${FONT_FAMILY}`;
+const fontCache = new WeakMap<CellStyle, string>();
+
 /** A cell's font size in pixels. */
 export function fontPx(style: CellStyle): number {
   return style.fs ? Math.round(style.fs * 13) / 10 : FONT_SIZE;
 }
 
 export function fontOf(style: CellStyle): string {
-  return `${style.i ? 'italic ' : ''}${style.b ? '700 ' : ''}${fontPx(style)}px ${FONT_FAMILY}`;
+  if (!style.b && !style.i && !style.fs) return DEFAULT_FONT;
+  let cached = fontCache.get(style);
+  if (cached === undefined) {
+    cached = `${style.i ? 'italic ' : ''}${style.b ? '700 ' : ''}${fontPx(style)}px ${FONT_FAMILY}`;
+    fontCache.set(style, cached);
+  }
+  return cached;
 }
 
 /** The distance from one line of a cell's text to the next. */
@@ -35,7 +44,9 @@ export function textBottom(px: number): number {
 }
 
 let measuring: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
-const widthCache = new Map<string, number>();
+let lastMeasureFont = '';
+const widthCacheByFont = new Map<string, Map<string, number>>();
+let widthCacheSize = 0;
 const wrapCache = new Map<string, string[]>();
 
 function measureContext(): CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D {
@@ -43,19 +54,29 @@ function measureContext(): CanvasRenderingContext2D | OffscreenCanvasRenderingCo
     measuring = typeof OffscreenCanvas === 'undefined'
       ? document.createElement('canvas').getContext('2d') as CanvasRenderingContext2D
       : new OffscreenCanvas(1, 1).getContext('2d') as OffscreenCanvasRenderingContext2D;
+    lastMeasureFont = '';
   }
   return measuring;
 }
 
 export function textWidth(text: string, font: string): number {
-  const key = `${font}\n${text}`;
-  let width = widthCache.get(key);
+  let byText = widthCacheByFont.get(font);
+  let width = byText?.get(text);
   if (width === undefined) {
     const context = measureContext();
-    context.font = font;
+    if (lastMeasureFont !== font) {
+      context.font = font;
+      lastMeasureFont = font;
+    }
     width = context.measureText(text).width;
-    if (widthCache.size > 20_000) widthCache.clear();
-    widthCache.set(key, width);
+    if (widthCacheSize > 20_000) {
+      widthCacheByFont.clear();
+      widthCacheSize = 0;
+      byText = undefined;
+    }
+    if (!byText) widthCacheByFont.set(font, byText = new Map());
+    byText.set(text, width);
+    widthCacheSize += 1;
   }
   return width;
 }
@@ -63,6 +84,7 @@ export function textWidth(text: string, font: string): number {
 /** Breaks text into the lines that fit a width; with no width, only at its own line breaks. */
 export function wrapText(text: string, font: string, maxWidth: number | null): string[] {
   if (maxWidth === null) return text.includes('\n') ? text.split('\n') : [text];
+  if (!text.includes('\n') && textWidth(text, font) <= maxWidth) return [text];
   const key = `${font}\n${Math.round(maxWidth)}\n${text}`;
   const cached = wrapCache.get(key);
   if (cached) return cached;

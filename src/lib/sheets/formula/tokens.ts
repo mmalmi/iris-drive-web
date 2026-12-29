@@ -45,73 +45,88 @@ export interface Token {
   ref?: RefSpec;
 }
 
-const CELL = /^(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})(?![A-Za-z0-9_.(])/;
-const CELL_RANGE = /^(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7}):(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})(?![A-Za-z0-9_.(])/;
-const COL_RANGE = /^(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9_.(])/;
-const ROW_RANGE = /^(\$?)(\d{1,7}):(\$?)(\d{1,7})(?![A-Za-z0-9_.])/;
-const SHEET_PREFIX = /^(?:'((?:[^']|'')+)'|([A-Za-z_][A-Za-z0-9_.]*))!/;
-const NUMBER = /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/;
-const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_.]*/;
+const CELL = /(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})(?![A-Za-z0-9_.(])/y;
+const CELL_RANGE = /(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7}):(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})(?![A-Za-z0-9_.(])/y;
+const COL_RANGE = /(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})(?![A-Za-z0-9_.(])/y;
+const ROW_RANGE = /(\$?)(\d{1,7}):(\$?)(\d{1,7})(?![A-Za-z0-9_.])/y;
+const SHEET_PREFIX = /(?:'((?:[^']|'')+)'|([A-Za-z_][A-Za-z0-9_.]*))!/y;
+const NUMBER = /(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/y;
+const IDENTIFIER = /[A-Za-z_][A-Za-z0-9_.]*/y;
+const SPACE = /\s+/y;
+const STRING = /"(?:[^"]|"")*"/y;
+const OPEN_PAREN = /\s*\(/y;
 const ID_END = String.raw`(\$?)([0-9a-z]*),(\$?)([0-9a-z]*)`;
-const ID_REF = new RegExp(String.raw`^\[(?:([0-9a-z]+)!)?${ID_END}\](?::\[${ID_END}\])?`);
-const OPERATORS = ['<>', '<=', '>=', '+', '-', '*', '/', '^', '&', '=', '<', '>', '%'];
+const ID_REF = new RegExp(String.raw`\[(?:([0-9a-z]+)!)?${ID_END}\](?::\[${ID_END}\])?`, 'y');
 
 function end(col: string | null, row: string | null, absCol: string, absRow: string): RefEnd {
   return { col: col ? col.toUpperCase() : null, row, absCol: absCol === '$', absRow: absRow === '$' };
 }
 
-/** Reads a typed reference without its sheet prefix at the start of `text`. */
-function matchPlainRef(text: string): { length: number; a: RefEnd; b: RefEnd | null } | null {
-  let m = CELL_RANGE.exec(text);
+function execAt(regex: RegExp, text: string, at: number): RegExpExecArray | null {
+  regex.lastIndex = at;
+  return regex.exec(text);
+}
+
+/** Reads a typed reference without its sheet prefix at `at` in `text`. */
+function matchPlainRefAt(text: string, at: number): { length: number; a: RefEnd; b: RefEnd | null } | null {
+  let m = execAt(CELL_RANGE, text, at);
   if (m) return { length: m[0].length, a: end(m[2], m[4], m[1], m[3]), b: end(m[6], m[8], m[5], m[7]) };
-  m = CELL.exec(text);
+  m = execAt(CELL, text, at);
   if (m) return { length: m[0].length, a: end(m[2], m[4], m[1], m[3]), b: null };
-  m = COL_RANGE.exec(text);
+  m = execAt(COL_RANGE, text, at);
   if (m) return { length: m[0].length, a: end(m[2], null, m[1], ''), b: end(m[4], null, m[3], '') };
-  m = ROW_RANGE.exec(text);
+  m = execAt(ROW_RANGE, text, at);
   if (m) return { length: m[0].length, a: end(null, m[2], '', m[1]), b: end(null, m[4], '', m[3]) };
   return null;
 }
 
 export function tokenize(formula: string, mode: RefMode): Token[] {
   const tokens: Token[] = [];
+  const len = formula.length;
   let at = 0;
   const push = (type: TokenType, length: number, ref?: RefSpec) => {
     tokens.push({ type, text: formula.slice(at, at + length), start: at, end: at + length, ...(ref ? { ref } : {}) });
     at += length;
   };
 
-  while (at < formula.length) {
-    const rest = formula.slice(at);
-    const char = rest[0];
+  while (at < len) {
+    const code = formula.charCodeAt(at);
 
-    const space = /^\s+/.exec(rest);
-    if (space) {
-      push('ws', space[0].length);
-      continue;
+    // Fast path for ASCII whitespace: space, tab, LF, CR, FF, VT
+    if (code <= 32 || code === 160) {
+      const space = execAt(SPACE, formula, at);
+      if (space) {
+        push('ws', space[0].length);
+        continue;
+      }
     }
-    if (char === '"') {
-      const text = /^"(?:[^"]|"")*"/.exec(rest);
+    if (code === 34) { // '"'
+      const text = execAt(STRING, formula, at);
       if (text) push('str', text[0].length);
-      else push('bad', rest.length);
+      else push('bad', len - at);
       continue;
     }
-    if (char === '(' || char === ')') {
-      push(char === '(' ? 'open' : 'close', 1);
+    if (code === 40) { // '('
+      push('open', 1);
       continue;
     }
-    if (char === ',' || char === ';') {
+    if (code === 41) { // ')'
+      push('close', 1);
+      continue;
+    }
+    if (code === 44 || code === 59) { // ',' or ';'
       push('sep', 1);
       continue;
     }
-    if (char === '#') {
-      const code = ERROR_CODES.find(candidate => rest.toUpperCase().startsWith(candidate));
-      if (code) push('err', code.length);
+    if (code === 35) { // '#'
+      const upper = formula.slice(at, at + 8).toUpperCase();
+      const matched = ERROR_CODES.find(candidate => upper.startsWith(candidate));
+      if (matched) push('err', matched.length);
       else push('bad', 1);
       continue;
     }
-    if (char === '[' && mode === 'id') {
-      const m = ID_REF.exec(rest);
+    if (code === 91 && mode === 'id') { // '['
+      const m = execAt(ID_REF, formula, at);
       if (m) {
         const a: RefEnd = { col: m[3] || null, row: m[5] || null, absCol: m[2] === '$', absRow: m[4] === '$' };
         const b: RefEnd | null = m[6] === undefined
@@ -124,43 +139,70 @@ export function tokenize(formula: string, mode: RefMode): Token[] {
       continue;
     }
 
+    // Operators: +, -, *, /, ^, &, =, %, <, > (and <>, <=, >=)
+    if (code === 43 || code === 45 || code === 42 || code === 47 || code === 94 || code === 38 || code === 61 || code === 37) {
+      push('op', 1);
+      continue;
+    }
+    if (code === 60) { // '<'
+      const next = formula.charCodeAt(at + 1);
+      push('op', next === 62 || next === 61 ? 2 : 1);
+      continue;
+    }
+    if (code === 62) { // '>'
+      push('op', formula.charCodeAt(at + 1) === 61 ? 2 : 1);
+      continue;
+    }
+
     // A sheet name followed by "!" starts a reference to another sheet.
-    const prefix = SHEET_PREFIX.exec(rest);
-    if (prefix) {
-      const plain = matchPlainRef(rest.slice(prefix[0].length));
-      if (plain) {
-        const sheet = prefix[1] !== undefined ? prefix[1].replace(/''/g, "'") : prefix[2];
-        push('ref', prefix[0].length + plain.length, { sheet, a: plain.a, b: plain.b, resolved: mode === 'a1' });
-      } else {
-        push('bad', prefix[0].length);
+    const isLetter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+    if (code === 39 || isLetter || code === 95) { // "'", A-Z, a-z, '_'
+      const prefix = execAt(SHEET_PREFIX, formula, at);
+      if (prefix) {
+        const plain = matchPlainRefAt(formula, at + prefix[0].length);
+        if (plain) {
+          const sheet = prefix[1] !== undefined ? prefix[1].replace(/''/g, "'") : prefix[2];
+          push('ref', prefix[0].length + plain.length, { sheet, a: plain.a, b: plain.b, resolved: mode === 'a1' });
+        } else {
+          push('bad', prefix[0].length);
+        }
+        continue;
       }
-      continue;
     }
 
-    const plain = matchPlainRef(rest);
-    if (plain) {
-      push('ref', plain.length, { sheet: null, a: plain.a, b: plain.b, resolved: mode === 'a1' });
-      continue;
+    // Plain ref can start with '$', letter, or digit
+    const isDigit = code >= 48 && code <= 57;
+    if (code === 36 || isLetter || isDigit) {
+      const plain = matchPlainRefAt(formula, at);
+      if (plain) {
+        push('ref', plain.length, { sheet: null, a: plain.a, b: plain.b, resolved: mode === 'a1' });
+        continue;
+      }
     }
 
-    const number = NUMBER.exec(rest);
-    if (number) {
-      push('num', number[0].length);
-      continue;
+    if (isDigit || code === 46) { // digit or '.'
+      const number = execAt(NUMBER, formula, at);
+      if (number) {
+        push('num', number[0].length);
+        continue;
+      }
     }
 
-    const word = IDENTIFIER.exec(rest);
-    if (word) {
-      const after = rest.slice(word[0].length);
-      const upper = word[0].toUpperCase();
-      if (/^\s*\(/.test(after)) push('func', word[0].length);
-      else if (upper === 'TRUE' || upper === 'FALSE') push('bool', word[0].length);
-      else push('name', word[0].length);
-      continue;
+    if (isLetter || code === 95) {
+      const word = execAt(IDENTIFIER, formula, at);
+      if (word) {
+        const afterAt = at + word[0].length;
+        const upper = word[0].toUpperCase();
+        if (execAt(OPEN_PAREN, formula, afterAt)) push('func', word[0].length);
+        else if (upper === 'TRUE' || upper === 'FALSE') push('bool', word[0].length);
+        else push('name', word[0].length);
+        continue;
+      }
     }
 
-    const operator = OPERATORS.find(candidate => rest.startsWith(candidate));
-    if (operator) push('op', operator.length);
+    // Fallback for any other Unicode whitespace or unknown characters
+    const space = execAt(SPACE, formula, at);
+    if (space) push('ws', space[0].length);
     else push('bad', 1);
   }
   return tokens;

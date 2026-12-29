@@ -45,9 +45,27 @@ function ensureSize(sheet: Sheet, rows: number, cols: number): void {
 }
 
 function setCellStyle(sheet: Sheet, row: number, col: number, style: CellStyle | undefined): void {
-  const rect = { r1: row, c1: col, r2: row, c2: col };
-  sheet.clearStyle(rect);
-  if (style) sheet.patchStyle(rect, style);
+  sheet.setCellLook(row, col, style);
+}
+
+function writeCellRaw(sheet: Sheet, row: number, col: number, raw: CellRaw | null): void {
+  const rowId = sheet.rows.ids[row];
+  const colId = sheet.cols.ids[col];
+  if (rowId === undefined || colId === undefined) return;
+  const key = cellKey(rowId, colId);
+  if (raw === null || raw === '') {
+    if (sheet.cells.has(key)) sheet.cells.delete(key);
+  } else if (sheet.cells.get(key) !== raw) {
+    sheet.cells.set(key, raw);
+  }
+}
+
+function maxRowLength(rows: string[][]): number {
+  let max = 1;
+  for (let i = 0; i < rows.length; i += 1) {
+    if (rows[i].length > max) max = rows[i].length;
+  }
+  return max;
 }
 
 // --- Clearing ---
@@ -197,7 +215,7 @@ export function pasteText(ctl: SheetController, text: string, valuesOnly = false
   const copied = ctl.copied && ctl.copied.text === text && ctl.book.nameOf(ctl.copied.sheetId) !== undefined ? ctl.copied : null;
   const table = copied ? null : parseClipboardTable(text);
   const sourceRows = copied ? copied.cells.length : (table as string[][]).length;
-  const sourceCols = copied ? copied.cells[0].length : Math.max(1, ...(table as string[][]).map(row => row.length));
+  const sourceCols = copied ? copied.cells[0].length : maxRowLength(table as string[][]);
   if (sourceRows === 0) return;
 
   const selection = ctl.selection;
@@ -224,8 +242,8 @@ export function pasteText(ctl: SheetController, text: string, valuesOnly = false
           const row = source.rows.indexOf(rowId);
           const col = source.cols.indexOf(colId);
           if (row < 0 || col < 0) continue;
-          source.setRaw(row, col, null);
-          source.clearStyle({ r1: row, c1: col, r2: row, c2: col });
+          writeCellRaw(source, row, col, null);
+          setCellStyle(source, row, col, undefined);
         }
       }
       copied.rowIds.forEach((rowId, r) => copied.colIds.forEach((colId, c) => {
@@ -250,13 +268,13 @@ export function pasteText(ctl: SheetController, text: string, valuesOnly = false
             // Moved, a formula keeps reading the cells it read.
             raw = requalify(raw, source, sheet);
           }
-          sheet.setRaw(row, col, raw ?? null);
+          writeCellRaw(sheet, row, col, raw ?? null);
           if (!valuesOnly) setCellStyle(sheet, row, col, from.style);
         } else {
           const typed = (table as string[][])[r % sourceRows][c % sourceCols] ?? '';
           const style = sheet.styleAt(row, col);
           const stored = inputToStored(typed, ctl.book, sheet, style.nf);
-          sheet.setRaw(row, col, stored.raw);
+          writeCellRaw(sheet, row, col, stored.raw);
           if (stored.format && !style.nf) sheet.patchStyle({ r1: row, c1: col, r2: row, c2: col }, { nf: stored.format });
         }
       }
@@ -317,7 +335,7 @@ export function fillInto(ctl: SheetController, target: Rect): void {
         const to = place(backwards ? -1 - k : length + k);
         let raw: CellRaw | null = step.value ?? cells[step.source].raw ?? null;
         if (step.value === undefined && isFormula(raw)) raw = transplant(raw, ctl.book, sheet, sheet, to.row - from.row, to.col - from.col);
-        sheet.setRaw(to.row, to.col, raw);
+        writeCellRaw(sheet, to.row, to.col, raw);
         setCellStyle(sheet, to.row, to.col, cells[step.source].style);
       });
     }
@@ -680,7 +698,7 @@ export function importCsv(ctl: SheetController, fileName: string, text: string):
   const own = ctl.book.numberLocale;
   const locale = delimiter === ';' && own.decimal === '.' ? localeFor('de-DE') : own;
   const rows = table.length;
-  const cols = Math.max(1, ...table.map(row => row.length));
+  const cols = maxRowLength(table);
   if (rows > MAX_ROWS || cols > MAX_COLS) {
     ctl.say('That file is too large to open as a sheet.');
     return;

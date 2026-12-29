@@ -1,18 +1,32 @@
 /** Finding values in tables. */
 import { cellName, quoteSheetName } from '../../address';
-import { ArrayMatrix, compareValues, isError, isRange, type Matrix, type Scalar, type Value } from '../../values';
-import { defineFunction as define, sliceMatrix, type FnContext } from '../evaluate';
-import { err, hasWildcard, int, matrix, plain, text, wildcardMatcher } from '../helpers';
+import { ArrayMatrix, compareValues, isError, isRange, type Matrix, type RangeMatrix, type Scalar, type Value } from '../../values';
+import { defineFunction as define, sliceMatrix, type EvalHost, type FnContext } from '../evaluate';
+import { err, hasWildcard, int, matrix, plain, text, usedWindow, wildcardMatcher } from '../helpers';
+
+interface LineSlice {
+  length: number;
+  at: (index: number) => Scalar;
+  vertical: boolean;
+  range?: RangeMatrix;
+}
 
 /** A row or column of a table as a list. */
-function line(source: Matrix): { length: number; at: (index: number) => Scalar; vertical: boolean } {
+function line(source: Matrix): LineSlice {
   const vertical = source.cols === 1 || source.rows > 1;
   if (source.rows > 1 && source.cols > 1) throw err('#N/A', 'The range to search must be a single row or column');
   return {
     length: vertical ? source.rows : source.cols,
     at: index => (vertical ? source.get(index, 0) : source.get(0, index)),
     vertical,
+    range: isRange(source) ? source : undefined,
   };
+}
+
+function effectiveLength(length: number, vertical: boolean, range: RangeMatrix | undefined, host: EvalHost): number {
+  if (!range) return length;
+  const bound = usedWindow(range, host);
+  return vertical ? bound.rows : bound.cols;
 }
 
 function comparable(a: Scalar, b: Scalar): boolean {
@@ -20,12 +34,33 @@ function comparable(a: Scalar, b: Scalar): boolean {
 }
 
 /** Position of the first (or last) value equal to `key`; text may use * and ?. */
-function findExact(key: Scalar, length: number, at: (index: number) => Scalar, wildcards: boolean, backwards = false): number {
+function findExact(
+  key: Scalar,
+  length: number,
+  at: (index: number) => Scalar,
+  wildcards: boolean,
+  backwards = false,
+  host?: EvalHost,
+  range?: RangeMatrix,
+  vertical = true,
+): number {
   const matches = wildcards && typeof key === 'string' && hasWildcard(key) ? wildcardMatcher(key) : null;
-  for (let step = 0; step < length; step += 1) {
-    const index = backwards ? length - 1 - step : step;
+  if (!matches && host?.findExact && range && length >= 16) {
+    const indexed = host.findExact(range.sheetId, range.top, range.left, length, vertical, key, backwards);
+    if (indexed !== undefined) return indexed;
+  }
+  const limit = host && range ? effectiveLength(length, vertical, range, host) : length;
+  const keyLower = typeof key === 'string' ? key.toLowerCase() : null;
+  for (let step = 0; step < limit; step += 1) {
+    const index = backwards ? limit - 1 - step : step;
     const value = at(index);
-    if (matches ? typeof value === 'string' && matches(value) : comparable(value, key) && compareValues(value, key) === 0) return index;
+    if (matches) {
+      if (typeof value === 'string' && matches(value)) return index;
+    } else if (keyLower !== null) {
+      if (typeof value === 'string' && value.toLowerCase() === keyLower) return index;
+    } else if (value === key && value !== null && !isError(value)) {
+      return index;
+    }
   }
   return -1;
 }
@@ -71,7 +106,11 @@ function tableLookup(vertical: boolean) {
     if (index < 1) throw err('#VALUE!', 'The index must be 1 or more');
     if (index > width) throw err('#REF!', `The table has only ${width} ${vertical ? 'columns' : 'rows'}`);
     const at = (i: number) => (vertical ? table.get(i, 0) : table.get(0, i));
-    const found = sorted ? findAtMost(key, length, at) : findExact(key, length, at, true);
+    const tableRange = isRange(table) ? table : undefined;
+    const searchLen = tableRange ? effectiveLength(length, vertical, tableRange, ctx.host) : length;
+    const found = sorted
+      ? findAtMost(key, searchLen, at)
+      : findExact(key, length, at, true, false, ctx.host, tableRange, vertical);
     if (found < 0) notFound(key);
     return vertical ? table.get(found, index - 1) : table.get(index - 1, found);
   };
@@ -94,7 +133,8 @@ define('LOOKUP', {
       results = sliceMatrix(search, 0, search.cols - 1, search.rows, 1);
     }
     const from = line(keys);
-    const found = findAtMost(key, from.length, from.at);
+    const searchLen = effectiveLength(from.length, from.vertical, from.range, ctx.host);
+    const found = findAtMost(key, searchLen, from.at);
     if (found < 0) notFound(key);
     return line(results).at(found);
   },
@@ -107,21 +147,23 @@ define('MATCH', {
     const key = plain(keyArg, ctx);
     const range = line(matrix(rangeArg));
     const type = typeArg === undefined ? 1 : int(typeArg, ctx);
+    const searchLen = effectiveLength(range.length, range.vertical, range.range, ctx.host);
     let found: number;
-    if (type === 0) found = findExact(key, range.length, range.at, true);
-    else if (type > 0) found = findAtMost(key, range.length, range.at);
-    else found = findNearest(key, range.length, range.at, 1);
+    if (type === 0) found = findExact(key, range.length, range.at, true, false, ctx.host, range.range, range.vertical);
+    else if (type > 0) found = findAtMost(key, searchLen, range.at);
+    else found = findNearest(key, searchLen, range.at, 1);
     if (found < 0) notFound(key);
     return found + 1;
   },
 });
 
-function xFind(key: Scalar, range: ReturnType<typeof line>, mode: number, searchMode: number): number {
+function xFind(key: Scalar, range: LineSlice, mode: number, searchMode: number, host: EvalHost): number {
   const backwards = searchMode < 0;
-  if (mode === 2) return findExact(key, range.length, range.at, true, backwards);
-  const exact = findExact(key, range.length, range.at, false, backwards);
+  if (mode === 2) return findExact(key, range.length, range.at, true, backwards, host, range.range, range.vertical);
+  const exact = findExact(key, range.length, range.at, false, backwards, host, range.range, range.vertical);
   if (exact >= 0 || mode === 0) return exact;
-  return findNearest(key, range.length, range.at, mode > 0 ? 1 : -1);
+  const searchLen = effectiveLength(range.length, range.vertical, range.range, host);
+  return findNearest(key, searchLen, range.at, mode > 0 ? 1 : -1);
 }
 
 define('XMATCH', {
@@ -129,7 +171,7 @@ define('XMATCH', {
   max: 4,
   fn: ([keyArg, rangeArg, modeArg, searchArg], ctx) => {
     const key = plain(keyArg, ctx);
-    const found = xFind(key, line(matrix(rangeArg)), modeArg === undefined ? 0 : int(modeArg, ctx), searchArg === undefined ? 1 : int(searchArg, ctx));
+    const found = xFind(key, line(matrix(rangeArg)), modeArg === undefined ? 0 : int(modeArg, ctx), searchArg === undefined ? 1 : int(searchArg, ctx), ctx.host);
     if (found < 0) notFound(key);
     return found + 1;
   },
@@ -142,7 +184,7 @@ define('XLOOKUP', {
     const key = plain(keyArg, ctx);
     const lookup = line(matrix(lookupArg));
     const results = matrix(resultArg);
-    const found = xFind(key, lookup, modeArg === undefined || modeArg === null ? 0 : int(modeArg, ctx), searchArg === undefined ? 1 : int(searchArg, ctx));
+    const found = xFind(key, lookup, modeArg === undefined || modeArg === null ? 0 : int(modeArg, ctx), searchArg === undefined ? 1 : int(searchArg, ctx), ctx.host);
     if (found < 0) {
       if (missingArg !== undefined && missingArg !== null) return missingArg;
       notFound(key);

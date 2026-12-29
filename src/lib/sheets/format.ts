@@ -111,6 +111,21 @@ type Part =
 interface Section {
   parts: Part[];
   isDate: boolean;
+  hasText: boolean;
+  /** Precomputed date formatting metadata. */
+  twelveHour: boolean;
+  dateTokens: Array<string | null>;
+  /** Precomputed number formatting metadata. */
+  hasDigits: boolean;
+  fixedText: string;
+  minIntegers: number;
+  decimals: number;
+  minDecimals: number;
+  grouped: boolean;
+  scale: number;
+  exponent: { digits: number; plus: boolean } | null;
+  prefix: string;
+  suffix: string;
 }
 
 const sectionCache = new Map<string, Section[]>();
@@ -176,7 +191,97 @@ function parseSection(source: string): Section {
       }
     }
   }
-  return { parts, isDate };
+  const hasText = parts.some(part => part.kind === 'text');
+  let twelveHour = false;
+  const dateTokens: Array<string | null> = new Array(parts.length).fill(null);
+  if (isDate) {
+    const dateIdx: number[] = [];
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (part.kind === 'date') {
+        dateIdx.push(i);
+        if (part.token === 'am/pm' || part.token === 'a/p') twelveHour = true;
+      }
+    }
+    for (let pos = 0; pos < dateIdx.length; pos += 1) {
+      const i = dateIdx[pos];
+      let token = (parts[i] as { kind: 'date'; token: string }).token;
+      if (token === 'm' || token === 'mm') {
+        const before = pos > 0 ? (parts[dateIdx[pos - 1]] as { kind: 'date'; token: string }).token : '';
+        const after = pos + 1 < dateIdx.length ? (parts[dateIdx[pos + 1]] as { kind: 'date'; token: string }).token : '';
+        if (before.startsWith('h') || after.startsWith('s')) token = token === 'm' ? 'n' : 'nn';
+      }
+      dateTokens[i] = token;
+    }
+  }
+  let firstDigit = -1;
+  let lastDigit = -1;
+  let pointIndex = -1;
+  let exponent: { digits: number; plus: boolean } | null = null;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (part.kind === 'digit') {
+      if (firstDigit < 0) firstDigit = i;
+      lastDigit = i;
+    } else if (part.kind === 'point' && pointIndex < 0) {
+      pointIndex = i;
+    } else if (part.kind === 'exponent' && !exponent) {
+      exponent = { digits: part.digits, plus: part.plus };
+    }
+  }
+  const hasDigits = firstDigit >= 0;
+  let fixedText = '';
+  let minIntegers = 0;
+  let decimals = 0;
+  let minDecimals = 0;
+  let grouped = false;
+  let scale = 1;
+  let prefix = '';
+  let suffix = '';
+  if (!hasDigits) {
+    fixedText = parts.map(part => (part.kind === 'literal' ? part.text : part.kind === 'percent' ? '%' : '')).join('');
+  } else {
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (part.kind === 'digit') {
+        if (pointIndex >= 0 && i > pointIndex) {
+          decimals += 1;
+          if (part.char === '0') minDecimals = decimals;
+        } else if (part.char === '0') {
+          minIntegers += 1;
+        }
+      } else if (part.kind === 'comma') {
+        if (i > firstDigit && i < lastDigit) grouped = true;
+        else if (i > lastDigit) scale /= 1000;
+      } else if (part.kind === 'percent') {
+        scale *= 100;
+      }
+      const text = part.kind === 'literal' ? part.text : part.kind === 'percent' ? '%' : '';
+      if (text) {
+        if (i < firstDigit) prefix += text;
+        else if (i > lastDigit) suffix += text;
+      }
+    }
+    decimals = Math.min(100, Math.max(0, decimals));
+    minDecimals = Math.min(decimals, minDecimals);
+  }
+  return {
+    parts,
+    isDate,
+    hasText,
+    twelveHour,
+    dateTokens,
+    hasDigits,
+    fixedText,
+    minIntegers,
+    decimals,
+    minDecimals,
+    grouped,
+    scale,
+    exponent,
+    prefix,
+    suffix,
+  };
 }
 
 function sectionsOf(pattern: string): Section[] {
@@ -209,6 +314,7 @@ function isGeneral(pattern: string | undefined): boolean {
 /** Rounds half away from zero at `decimals` places, as people expect of money. */
 export function roundTo(value: number, decimals: number): number {
   if (!Number.isFinite(value)) return value;
+  if (decimals >= 0 && Number.isInteger(value)) return value;
   const text = String(Math.abs(value));
   const shifted = text.includes('e') ? Math.abs(value) * 10 ** decimals : Number(`${text}e${decimals}`);
   const rounded = Math.round(shifted);
@@ -257,114 +363,78 @@ function formatDateSection(section: Section, serial: number, locale: NumberLocal
     return formatGeneral(serial, locale);
   }
   const names = dateNames(locale.tag);
-  const twelveHour = section.parts.some(part => part.kind === 'date' && /^(am\/pm|a\/p)$/.test(part.token));
-  const two = (n: number) => String(n).padStart(2, '0');
+  const { twelveHour, parts, dateTokens } = section;
+  const hour = twelveHour ? (date.hour % 12 || 12) : date.hour;
   let out = '';
-  section.parts.forEach((part) => {
-    if (part.kind === 'literal') out += part.text;
-    else if (part.kind === 'point') out += '.';
-    else if (part.kind === 'comma') out += ',';
-    if (part.kind !== 'date') return;
-    let token = part.token;
-    if (token === 'm' || token === 'mm') {
-      // "m" means minutes right after hours or right before seconds.
-      const dates = section.parts.filter(p => p.kind === 'date') as Array<{ kind: 'date'; token: string }>;
-      const position = dates.indexOf(part);
-      const before = dates[position - 1]?.token ?? '';
-      const after = dates[position + 1]?.token ?? '';
-      if (before.startsWith('h') || after.startsWith('s')) token = token === 'm' ? 'n' : 'nn';
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (part.kind === 'literal') {
+      out += part.text;
+      continue;
     }
-    const hour = twelveHour ? (date.hour % 12 || 12) : date.hour;
+    if (part.kind === 'point') {
+      out += '.';
+      continue;
+    }
+    if (part.kind === 'comma') {
+      out += ',';
+      continue;
+    }
+    const token = dateTokens[i];
+    if (!token) continue;
     switch (token) {
       case 'yyyy': out += String(date.year).padStart(4, '0'); break;
-      case 'yy': out += two(date.year % 100); break;
+      case 'yy': out += String(date.year % 100).padStart(2, '0'); break;
       case 'mmmmm': out += names.months[date.month - 1]?.[0] ?? ''; break;
       case 'mmmm': out += names.months[date.month - 1] ?? ''; break;
       case 'mmm': out += names.shortMonths[date.month - 1] ?? ''; break;
-      case 'mm': out += two(date.month); break;
+      case 'mm': out += date.month < 10 ? `0${date.month}` : String(date.month); break;
       case 'm': out += String(date.month); break;
       case 'dddd': out += names.days[date.weekday] ?? ''; break;
       case 'ddd': out += names.shortDays[date.weekday] ?? ''; break;
-      case 'dd': out += two(date.day); break;
+      case 'dd': out += date.day < 10 ? `0${date.day}` : String(date.day); break;
       case 'd': out += String(date.day); break;
-      case 'hh': out += two(hour); break;
+      case 'hh': out += hour < 10 ? `0${hour}` : String(hour); break;
       case 'h': out += String(hour); break;
-      case 'nn': out += two(date.minute); break;
+      case 'nn': out += date.minute < 10 ? `0${date.minute}` : String(date.minute); break;
       case 'n': out += String(date.minute); break;
-      case 'ss': out += two(date.second); break;
+      case 'ss': out += date.second < 10 ? `0${date.second}` : String(date.second); break;
       case 's': out += String(date.second); break;
       case 'am/pm': out += date.hour < 12 ? 'AM' : 'PM'; break;
       case 'a/p': out += date.hour < 12 ? 'A' : 'P'; break;
       default:
     }
-  });
+  }
   return out;
 }
 
 function formatNumberSection(section: Section, value: number, showSign: boolean, locale: NumberLocale): string {
-  const { parts } = section;
-  const digitIndexes = parts.flatMap((part, index) => (part.kind === 'digit' ? [index] : []));
-  if (digitIndexes.length === 0) {
-    // A pattern with no digits shows only its fixed text.
-    const text = parts.map(part => (part.kind === 'literal' ? part.text : part.kind === 'percent' ? '%' : '')).join('');
-    return showSign && value < 0 ? `-${text}` : text;
+  if (!section.hasDigits) {
+    return showSign && value < 0 ? `-${section.fixedText}` : section.fixedText;
   }
-  const firstDigit = digitIndexes[0];
-  const lastDigit = digitIndexes[digitIndexes.length - 1];
-  const pointIndex = parts.findIndex(part => part.kind === 'point');
-  const exponent = parts.find(part => part.kind === 'exponent') as { kind: 'exponent'; digits: number; plus: boolean } | undefined;
-
-  let minIntegers = 0;
-  let decimals = 0;
-  let minDecimals = 0;
-  let grouped = false;
-  let scale = 1;
-  parts.forEach((part, index) => {
-    if (part.kind === 'digit') {
-      const afterPoint = pointIndex >= 0 && index > pointIndex;
-      if (afterPoint) {
-        decimals += 1;
-        if (part.char === '0') minDecimals = decimals;
-      } else if (part.char === '0') {
-        minIntegers += 1;
-      }
-    } else if (part.kind === 'comma') {
-      if (index > firstDigit && index < lastDigit) grouped = true;
-      else if (index > lastDigit) scale /= 1000;
-    } else if (part.kind === 'percent') {
-      scale *= 100;
-    }
-  });
-
-  decimals = Math.min(100, Math.max(0, decimals));
-  minDecimals = Math.min(decimals, minDecimals);
+  const { minIntegers, decimals, minDecimals, grouped, scale, exponent, prefix, suffix } = section;
   let magnitude = Math.abs(value) * scale;
   if (!Number.isFinite(magnitude)) return formatGeneral(value, locale);
   let body: string;
   if (exponent) {
     const [mantissa, power] = magnitude.toExponential(decimals).split('e');
     const sign = power.startsWith('-') ? '-' : exponent.plus ? '+' : '';
-    body = `${mantissa.replace('.', locale.decimal)}E${sign}${power.replace(/^[+-]/, '').padStart(Math.min(100, exponent.digits), '0')}`;
+    body = `${locale.decimal === '.' ? mantissa : mantissa.replace('.', locale.decimal)}E${sign}${power.replace(/^[+-]/, '').padStart(Math.min(100, exponent.digits), '0')}`;
   } else {
     magnitude = roundTo(magnitude, decimals);
     const fixed = Number.isFinite(magnitude) ? magnitude.toFixed(decimals) : formatGeneral(value, locale);
-    let [whole, fraction = ''] = fixed.split('.');
-    while (fraction.length > minDecimals && fraction.endsWith('0')) fraction = fraction.slice(0, -1);
+    const dot = fixed.indexOf('.');
+    let whole = dot < 0 ? fixed : fixed.slice(0, dot);
+    let fraction = dot < 0 ? '' : fixed.slice(dot + 1);
+    let end = fraction.length;
+    while (end > minDecimals && fraction.charCodeAt(end - 1) === 48) end -= 1;
+    if (end !== fraction.length) fraction = fraction.slice(0, end);
     if (whole === '0' && minIntegers === 0 && fraction) whole = '';
-    whole = whole.padStart(minIntegers, '0');
-    if (grouped) whole = group(whole, locale.group);
+    if (whole.length < minIntegers) whole = whole.padStart(minIntegers, '0');
+    if (grouped && whole.length > 3) whole = group(whole, locale.group);
     body = fraction ? `${whole}${locale.decimal}${fraction}` : whole;
   }
-
-  let prefix = '';
-  let suffix = '';
-  parts.forEach((part, index) => {
-    const text = part.kind === 'literal' ? part.text : part.kind === 'percent' ? '%' : '';
-    if (!text) return;
-    if (index < firstDigit) prefix += text;
-    else if (index > lastDigit) suffix += text;
-  });
-  const negative = showSign && value < 0 && Number(body.replace(/[^0-9]/g, '')) !== 0;
+  const negative = showSign && value < 0 && magnitude !== 0;
   return `${negative ? '-' : ''}${prefix}${body}${suffix}`;
 }
 
@@ -372,6 +442,7 @@ function formatNumberSection(section: Section, value: number, showSign: boolean,
 export function formatGeneral(value: number, locale: NumberLocale = DEFAULT_LOCALE): string {
   if (!Number.isFinite(value)) return String(value);
   const magnitude = Math.abs(value);
+  if (Number.isInteger(value) && magnitude < 1e10) return String(value);
   let text: string;
   if (magnitude !== 0 && (magnitude >= 1e15 || magnitude < 1e-9)) {
     const [mantissa, power] = value.toExponential(5).split('e');
@@ -391,13 +462,13 @@ export function formatValue(value: Scalar, format?: string, locale: NumberLocale
   if (typeof value === 'string') {
     if (isGeneral(pattern)) return value;
     const sections = sectionsOf(pattern as string);
-    const textSection = sections[3] ?? (sections.length === 1 && sections[0].parts.some(p => p.kind === 'text') ? sections[0] : null);
+    const textSection = sections[3] ?? (sections.length === 1 && sections[0].hasText ? sections[0] : null);
     if (!textSection) return value;
     return textSection.parts.map(p => (p.kind === 'literal' ? p.text : p.kind === 'text' ? value : '')).join('');
   }
   if (isGeneral(pattern)) return formatGeneral(value, locale);
   const sections = sectionsOf(pattern as string);
-  if (sections[0].parts.some(part => part.kind === 'text')) return formatGeneral(value, locale);
+  if (sections[0].hasText) return formatGeneral(value, locale);
   let section = sections[0];
   let showSign = true;
   if (value < 0 && sections.length >= 2) {
@@ -460,6 +531,7 @@ const CURRENCY_SIGNS = '$€£¥';
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const groupedPatterns = new Map<string, RegExp>();
+const plainLocalePatterns = new Map<string, RegExp>();
 
 /** "1.234,5" where the decimal sign is a comma, with any space typed for a space that groups digits. */
 function groupedIn(locale: NumberLocale): RegExp {
@@ -472,11 +544,28 @@ function groupedIn(locale: NumberLocale): RegExp {
   return pattern;
 }
 
+function plainIn(locale: NumberLocale): RegExp {
+  let pattern = plainLocalePatterns.get(locale.tag);
+  if (!pattern) {
+    pattern = new RegExp(`^[+-]?(?:\\d+${escape(locale.decimal)}?\\d*|${escape(locale.decimal)}\\d+)$`);
+    plainLocalePatterns.set(locale.tag, pattern);
+  }
+  return pattern;
+}
+
 function readNumber(text: string, locale: NumberLocale = DEFAULT_LOCALE): { value: number; decimals: number; grouped: boolean } | null {
+  const first = text.charCodeAt(0);
+  // A number must start with a digit, sign, dot, or the locale's decimal separator.
+  if (
+    !(first >= 48 && first <= 57)
+    && first !== 43 && first !== 45 && first !== 46
+    && first !== locale.decimal.charCodeAt(0)
+  ) {
+    return null;
+  }
   if (locale.decimal !== '.') {
     // A comma (or other sign) for the decimal point; a point alone still reads as one, as in "3.14".
-    const plain = new RegExp(`^[+-]?(?:\\d+${escape(locale.decimal)}?\\d*|${escape(locale.decimal)}\\d+)$`);
-    if (plain.test(text)) {
+    if (plainIn(locale).test(text)) {
       const [, fraction = ''] = text.split(locale.decimal);
       return { value: Number(text.replace(locale.decimal, '.')), decimals: fraction.length, grouped: false };
     }

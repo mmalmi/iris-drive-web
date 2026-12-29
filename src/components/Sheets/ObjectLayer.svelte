@@ -80,16 +80,31 @@
     return cutTop > 0 || cutLeft > 0 ? `clip-path: inset(${cutTop}px 0 0 ${cutLeft}px)` : '';
   }
 
+  const chartSvgCache: Record<string, { key: string; content: SheetObject['content']; svg: string }> = {};
+
+  $effect(() => {
+    const liveIds = new Set(objects.map(object => object.id));
+    for (const id of Object.keys(chartSvgCache)) if (!liveIds.has(id)) delete chartSvgCache[id];
+  });
+
   function chartMarkup(object: SheetObject, box: Box): string {
     // Read first, so the drawing is made again once the chart code has loaded.
-    void ctl.revision;
+    const rev = ctl.revision;
+    const layoutRev = ctl.layoutRevision;
     if (!chartsReady) return '';
     const charts = chartsNow();
     if (!charts || object.content.kind !== 'chart') return '';
+    const w = Math.round(box.width);
+    const h = Math.round(box.height);
+    const key = `${rev}|${layoutRev}|${w}|${h}|${dark ? 1 : 0}|${background}`;
+    const cached = chartSvgCache[object.id];
+    if (cached && cached.key === key && cached.content === object.content) return cached.svg;
     const chart = object.content;
     const dataSheet = chart.sheet && ctl.book.nameOf(chart.sheet) !== undefined ? ctl.book.sheet(chart.sheet) : ctl.sheet;
     const theme = { ...(dark ? charts.DARK_CHART : charts.LIGHT_CHART), background };
-    return charts.chartSvg(chart, charts.chartData(dataSheet, ctl.engine, chart), { width: Math.round(box.width), height: Math.round(box.height), theme, locale: ctl.engine.locale });
+    const svg = charts.chartSvg(chart, charts.chartData(dataSheet, ctl.engine, chart), { width: w, height: h, theme, locale: ctl.engine.locale });
+    chartSvgCache[object.id] = { key, content: object.content, svg };
+    return svg;
   }
 
   function select(object: SheetObject, element: HTMLElement): void {

@@ -154,10 +154,15 @@ define('SEQUENCE', {
     const step = given(stepArg, 1);
     if (rows < 1 || cols < 1) throw err('#VALUE!', 'SEQUENCE needs at least 1 row and 1 column');
     if (rows * cols > MOST_CELLS) throw err('#NUM!', `SEQUENCE can make at most ${MOST_CELLS.toLocaleString('en')} cells`);
+    const intStep = Number.isInteger(start) && Number.isInteger(step) && Math.abs(start) + Math.abs(rows * cols * step) < 1e15;
     const out: Scalar[][] = [];
     for (let r = 0; r < rows; r += 1) {
-      const row: Scalar[] = [];
-      for (let c = 0; c < cols; c += 1) row.push(Number((start + (r * cols + c) * step).toPrecision(15)));
+      const row: Scalar[] = new Array(cols);
+      const base = r * cols;
+      for (let c = 0; c < cols; c += 1) {
+        const val = start + (base + c) * step;
+        row[c] = intStep ? val : Number(val.toPrecision(15));
+      }
       out.push(row);
     }
     return new ArrayMatrix(out);

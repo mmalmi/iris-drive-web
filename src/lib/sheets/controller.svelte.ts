@@ -169,6 +169,7 @@ export class SheetController {
   private visibilityKey = '';
   private visibilityFilter: SheetFilter | null = null;
   private visibilityValue = { rows: new Set<number>(), cols: new Set<number>(), filtered: new Set<number>() };
+  private seenMultilineVersion = -1;
   private findKey = '';
   private findValue: CellPos[] = [];
   private memoBeforeChange: SelectionMemo | null = null;
@@ -270,7 +271,19 @@ export class SheetController {
     }
     const mine = change.bySheet.get(this.sheetId);
     if (mine?.axes) this.followIds();
-    if (mine && (mine.axes || mine.props || mine.styles || mine.cells.size > 0)) this.layoutRevision += 1;
+    if (mine) {
+      const sheet = this.sheet;
+      const multilineChanged = sheet.multilineVersion !== this.seenMultilineVersion;
+      this.seenMultilineVersion = sheet.multilineVersion;
+      if (
+        mine.axes
+        || mine.props
+        || mine.styles
+        || (mine.cells.size > 0 && (this.filter !== null || sheet.hasAutoHeightStyles() || multilineChanged || sheet.getMultilineCells().size > 0))
+      ) {
+        this.layoutRevision += 1;
+      }
+    }
     this.revision += 1;
   }
 

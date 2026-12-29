@@ -1,8 +1,8 @@
 /** Arithmetic and statistics. */
 import { roundTo } from '../../format';
-import { isError, isMatrix, type Matrix, type Scalar, type Value } from '../../values';
-import { defineFunction as define, type FnContext } from '../evaluate';
-import { criterion, err, flatten, int, matrix, num, numbers, requireSameShape } from '../helpers';
+import { isError, isMatrix, isRange, toNumber, type Matrix, type Scalar, type Value } from '../../values';
+import { defineFunction as define, type EvalHost, type FnContext, type GroupStats } from '../evaluate';
+import { criterion, err, int, matrix, num, numbers, parseExactCriterion, requireSameShape, usedWindow } from '../helpers';
 
 const MANY = Infinity;
 
@@ -18,10 +18,39 @@ function unary(names: string | string[], compute: (x: number) => number): void {
   });
 }
 
+function cleanSum(total: number, allInt: boolean): number {
+  if (allInt && Math.abs(total) < 1e15) return total;
+  return Number(total.toPrecision(15));
+}
+
 function sum(values: number[]): number {
   let total = 0;
-  for (const value of values) total += value;
-  return Number(total.toPrecision(15));
+  let allInt = true;
+  for (const value of values) {
+    total += value;
+    if (allInt && !Number.isInteger(value)) allInt = false;
+  }
+  return cleanSum(total, allInt);
+}
+
+/** Visits every numeric value across args without allocating an intermediate array. */
+function forEachNumber(args: Value[], host: EvalHost, visit: (value: number) => void): void {
+  for (const arg of args) {
+    if (isMatrix(arg)) {
+      const { rows, cols } = usedWindow(arg, host);
+      for (let r = 0; r < rows; r += 1) {
+        for (let c = 0; c < cols; c += 1) {
+          const value = arg.get(r, c);
+          if (typeof value === 'number') visit(value);
+          else if (isError(value)) throw value;
+        }
+      }
+    } else if (arg !== null) {
+      const number = toNumber(arg);
+      if (isError(number)) throw number;
+      visit(number);
+    }
+  }
 }
 
 function roundDigits(value: number, digits: number, mode: 'half' | 'up' | 'down'): number {
@@ -56,7 +85,7 @@ function percentile(values: number[], fraction: number): number {
 }
 
 /** Pairs of (range, condition) that every row must meet, as in SUMIFS. */
-function matchingCells(pairs: Value[], ctx: FnContext): { rows: number; cols: number; test: (row: number, col: number) => boolean } {
+function matchingCells(pairs: Value[], ctx: FnContext): { rows: number; cols: number; ranges: Array<{ range: Matrix; test: (value: Scalar) => boolean }> } {
   if (pairs.length % 2 !== 0) throw err('#N/A', 'Each range needs a condition');
   const ranges: Array<{ range: Matrix; test: (value: Scalar) => boolean }> = [];
   for (let i = 0; i < pairs.length; i += 2) {
@@ -66,36 +95,66 @@ function matchingCells(pairs: Value[], ctx: FnContext): { rows: number; cols: nu
   return {
     rows: ranges[0].range.rows,
     cols: ranges[0].range.cols,
-    test: (row, col) => ranges.every(({ range, test }) => test(range.get(row, col))),
+    ranges,
   };
 }
 
-function conditional(values: Value, pairs: Value[], ctx: FnContext): number[] {
+function indexedConditional(values: Value | null, pairs: Value[], ctx: FnContext): GroupStats | undefined {
+  if (pairs.length !== 2 || !ctx.host.conditionalStats) return undefined;
+  const criteria = pairs[0];
+  if (!isRange(criteria)) return undefined;
+  const valRange = values === null ? null : values;
+  if (valRange !== null && !isRange(valRange)) return undefined;
+  const exact = parseExactCriterion(ctx.scalar(pairs[1]));
+  if (exact === undefined) return undefined;
+  return ctx.host.conditionalStats(criteria, valRange, exact);
+}
+
+function conditionalAggregate(values: Value, pairs: Value[], ctx: FnContext): GroupStats {
+  const indexed = indexedConditional(values, pairs, ctx);
+  if (indexed) {
+    if (indexed.error) throw indexed.error;
+    return indexed;
+  }
   const source = matrix(values);
-  const cells = matchingCells(pairs, ctx);
-  const out: number[] = [];
-  for (let r = 0; r < cells.rows; r += 1) {
-    for (let c = 0; c < cells.cols; c += 1) {
-      if (!cells.test(r, c)) continue;
-      const value = source.get(r, c);
-      if (isError(value)) throw value;
-      if (typeof value === 'number') out.push(value);
+  const { rows, cols, ranges } = matchingCells(pairs, ctx);
+  const bound = usedWindow(source, ctx.host);
+  let maxR = Math.min(rows, bound.rows);
+  let maxC = Math.min(cols, bound.cols);
+  for (const { range, test } of ranges) {
+    if (!test(null)) {
+      const rb = usedWindow(range, ctx.host);
+      maxR = Math.min(maxR, rb.rows);
+      maxC = Math.min(maxC, rb.cols);
     }
   }
-  return out;
-}
-
-/** Zero for an empty list, as other spreadsheets answer. */
-function smallest(values: number[]): number {
-  let result = values.length ? values[0] : 0;
-  for (const value of values) if (value < result) result = value;
-  return result;
-}
-
-function largest(values: number[]): number {
-  let result = values.length ? values[0] : 0;
-  for (const value of values) if (value > result) result = value;
-  return result;
+  let count = 0;
+  let numCount = 0;
+  let total = 0;
+  let min = Infinity;
+  let max = -Infinity;
+  for (let r = 0; r < maxR; r += 1) {
+    for (let c = 0; c < maxC; c += 1) {
+      let ok = true;
+      for (let k = 0; k < ranges.length; k += 1) {
+        if (!ranges[k].test(ranges[k].range.get(r, c))) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+      count += 1;
+      const value = source.get(r, c);
+      if (isError(value)) throw value;
+      if (typeof value === 'number') {
+        numCount += 1;
+        total += value;
+        if (value < min) min = value;
+        if (value > max) max = value;
+      }
+    }
+  }
+  return { count, sum: total, numCount, min: numCount ? min : 0, max: numCount ? max : 0, error: null };
 }
 
 function average(values: number[]): number {
@@ -110,35 +169,169 @@ function gcd(a: number, b: number): number {
   return x;
 }
 
-define('SUM', { min: 1, max: MANY, fn: args => sum(numbers(args)) });
-define('PRODUCT', { min: 1, max: MANY, fn: args => numbers(args).reduce((product, value) => product * value, 1) });
-define('SUMSQ', { min: 1, max: MANY, fn: args => sum(numbers(args).map(value => value * value)) });
-define(['AVERAGE', 'AVG'], { min: 1, max: MANY, fn: args => average(numbers(args)) });
-define('MIN', { min: 1, max: MANY, fn: args => smallest(numbers(args)) });
-define('MAX', { min: 1, max: MANY, fn: args => largest(numbers(args)) });
+define('SUM', {
+  min: 1,
+  max: MANY,
+  fn: (args, ctx) => {
+    let total = 0;
+    let allInt = true;
+    forEachNumber(args, ctx.host, (value) => {
+      total += value;
+      if (allInt && !Number.isInteger(value)) allInt = false;
+    });
+    return cleanSum(total, allInt);
+  },
+});
+define('PRODUCT', {
+  min: 1,
+  max: MANY,
+  fn: (args, ctx) => {
+    let product = 1;
+    forEachNumber(args, ctx.host, (value) => { product *= value; });
+    return product;
+  },
+});
+define('SUMSQ', {
+  min: 1,
+  max: MANY,
+  fn: (args, ctx) => {
+    let total = 0;
+    let allInt = true;
+    forEachNumber(args, ctx.host, (value) => {
+      const sq = value * value;
+      total += sq;
+      if (allInt && !Number.isInteger(value)) allInt = false;
+    });
+    return cleanSum(total, allInt);
+  },
+});
+define(['AVERAGE', 'AVG'], {
+  min: 1,
+  max: MANY,
+  fn: (args, ctx) => {
+    let total = 0;
+    let count = 0;
+    let allInt = true;
+    forEachNumber(args, ctx.host, (value) => {
+      total += value;
+      count += 1;
+      if (allInt && !Number.isInteger(value)) allInt = false;
+    });
+    if (count === 0) throw err('#DIV/0!', 'There are no numbers to average');
+    return cleanSum(total, allInt) / count;
+  },
+});
+define('MIN', {
+  min: 1,
+  max: MANY,
+  fn: (args, ctx) => {
+    let best = Infinity;
+    let any = false;
+    forEachNumber(args, ctx.host, (value) => {
+      if (!any || value < best) { best = value; any = true; }
+    });
+    return any ? best : 0;
+  },
+});
+define('MAX', {
+  min: 1,
+  max: MANY,
+  fn: (args, ctx) => {
+    let best = -Infinity;
+    let any = false;
+    forEachNumber(args, ctx.host, (value) => {
+      if (!any || value > best) { best = value; any = true; }
+    });
+    return any ? best : 0;
+  },
+});
 define('COUNT', {
   min: 1,
   max: MANY,
-  fn: args => args.reduce<number>((count, arg) => {
-    if (isMatrix(arg)) return count + flatten([arg]).filter(value => typeof value === 'number').length;
-    return count + (typeof arg === 'number' || (typeof arg === 'string' && arg.trim() !== '' && !Number.isNaN(Number(arg))) ? 1 : 0);
-  }, 0),
+  fn: (args, ctx) => {
+    let count = 0;
+    for (const arg of args) {
+      if (isMatrix(arg)) {
+        const { rows, cols } = usedWindow(arg, ctx.host);
+        for (let r = 0; r < rows; r += 1) {
+          for (let c = 0; c < cols; c += 1) if (typeof arg.get(r, c) === 'number') count += 1;
+        }
+      } else if (typeof arg === 'number' || (typeof arg === 'string' && arg.trim() !== '' && !Number.isNaN(Number(arg)))) {
+        count += 1;
+      }
+    }
+    return count;
+  },
 });
-define('COUNTA', { min: 1, max: MANY, fn: args => flatten(args).filter(value => value !== null).length });
-define('COUNTBLANK', { min: 1, max: MANY, fn: args => flatten(args).filter(value => value === null || value === '').length });
+define('COUNTA', {
+  min: 1,
+  max: MANY,
+  fn: (args, ctx) => {
+    let count = 0;
+    for (const arg of args) {
+      if (isMatrix(arg)) {
+        const { rows, cols } = usedWindow(arg, ctx.host);
+        for (let r = 0; r < rows; r += 1) {
+          for (let c = 0; c < cols; c += 1) if (arg.get(r, c) !== null) count += 1;
+        }
+      } else if (arg !== null) {
+        count += 1;
+      }
+    }
+    return count;
+  },
+});
+define('COUNTBLANK', {
+  min: 1,
+  max: MANY,
+  fn: (args, ctx) => {
+    let count = 0;
+    for (const arg of args) {
+      if (isMatrix(arg)) {
+        const { rows, cols } = usedWindow(arg, ctx.host);
+        count += arg.rows * arg.cols - rows * cols;
+        for (let r = 0; r < rows; r += 1) {
+          for (let c = 0; c < cols; c += 1) {
+            const value = arg.get(r, c);
+            if (value === null || value === '') count += 1;
+          }
+        }
+      } else if (arg === null || arg === '') {
+        count += 1;
+      }
+    }
+    return count;
+  },
+});
 define('COUNTUNIQUE', {
   min: 1,
   max: MANY,
-  fn: args => new Set(flatten(args).filter(value => value !== null && !isError(value)).map(value => `${typeof value}:${String(value)}`)).size,
+  fn: (args, ctx) => {
+    const seen = new Set<string>();
+    const add = (value: Scalar) => {
+      if (value !== null && !isError(value)) seen.add(`${typeof value}:${String(value)}`);
+    };
+    for (const arg of args) {
+      if (isMatrix(arg)) {
+        const { rows, cols } = usedWindow(arg, ctx.host);
+        for (let r = 0; r < rows; r += 1) {
+          for (let c = 0; c < cols; c += 1) add(arg.get(r, c));
+        }
+      } else {
+        add(arg);
+      }
+    }
+    return seen.size;
+  },
 });
-define('MEDIAN', { min: 1, max: MANY, fn: args => percentile(numbers(args), 0.5) });
+define('MEDIAN', { min: 1, max: MANY, fn: (args, ctx) => percentile(numbers(args, ctx.host), 0.5) });
 define('MODE', {
   min: 1,
   max: MANY,
-  fn: (args) => {
+  fn: (args, ctx) => {
     const counts = new Map<number, number>();
     let best: number | null = null;
-    for (const value of numbers(args)) {
+    for (const value of numbers(args, ctx.host)) {
       const count = (counts.get(value) ?? 0) + 1;
       counts.set(value, count);
       if (count > 1 && (best === null || count > (counts.get(best) ?? 0))) best = value;
@@ -147,25 +340,25 @@ define('MODE', {
     return best;
   },
 });
-define(['STDEV', 'STDEV.S'], { min: 1, max: MANY, fn: args => Math.sqrt(variance(numbers(args), false)) });
-define(['STDEVP', 'STDEV.P'], { min: 1, max: MANY, fn: args => Math.sqrt(variance(numbers(args), true)) });
-define(['VAR', 'VAR.S'], { min: 1, max: MANY, fn: args => variance(numbers(args), false) });
-define(['VARP', 'VAR.P'], { min: 1, max: MANY, fn: args => variance(numbers(args), true) });
-define(['PERCENTILE', 'PERCENTILE.INC'], { min: 2, max: 2, fn: ([values, k], ctx) => percentile(numbers([matrix(values)]), num(k, ctx)) });
+define(['STDEV', 'STDEV.S'], { min: 1, max: MANY, fn: (args, ctx) => Math.sqrt(variance(numbers(args, ctx.host), false)) });
+define(['STDEVP', 'STDEV.P'], { min: 1, max: MANY, fn: (args, ctx) => Math.sqrt(variance(numbers(args, ctx.host), true)) });
+define(['VAR', 'VAR.S'], { min: 1, max: MANY, fn: (args, ctx) => variance(numbers(args, ctx.host), false) });
+define(['VARP', 'VAR.P'], { min: 1, max: MANY, fn: (args, ctx) => variance(numbers(args, ctx.host), true) });
+define(['PERCENTILE', 'PERCENTILE.INC'], { min: 2, max: 2, fn: ([values, k], ctx) => percentile(numbers([matrix(values)], ctx.host), num(k, ctx)) });
 define(['QUARTILE', 'QUARTILE.INC'], {
   min: 2,
   max: 2,
   fn: ([values, quart], ctx) => {
     const q = int(quart, ctx);
     if (q < 0 || q > 4) throw err('#NUM!', 'The quartile must be 0, 1, 2, 3 or 4');
-    return percentile(numbers([matrix(values)]), q / 4);
+    return percentile(numbers([matrix(values)], ctx.host), q / 4);
   },
 });
 define('LARGE', {
   min: 2,
   max: 2,
   fn: ([values, k], ctx) => {
-    const ordered = sorted(numbers([matrix(values)]));
+    const ordered = sorted(numbers([matrix(values)], ctx.host));
     const n = int(k, ctx);
     if (n < 1 || n > ordered.length) throw err('#NUM!', `There is no number ${n} in a list of ${ordered.length}`);
     return ordered[ordered.length - n];
@@ -175,7 +368,7 @@ define('SMALL', {
   min: 2,
   max: 2,
   fn: ([values, k], ctx) => {
-    const ordered = sorted(numbers([matrix(values)]));
+    const ordered = sorted(numbers([matrix(values)], ctx.host));
     const n = int(k, ctx);
     if (n < 1 || n > ordered.length) throw err('#NUM!', `There is no number ${n} in a list of ${ordered.length}`);
     return ordered[n - 1];
@@ -186,7 +379,7 @@ define(['RANK', 'RANK.EQ'], {
   max: 3,
   fn: ([value, values, ascending], ctx) => {
     const target = num(value, ctx);
-    const all = numbers([matrix(values)]);
+    const all = numbers([matrix(values)], ctx.host);
     if (!all.includes(target)) throw err('#N/A', 'The number is not in the list');
     const up = ascending !== undefined && num(ascending, ctx) !== 0;
     return 1 + all.filter(other => (up ? other < target : other > target)).length;
@@ -230,39 +423,119 @@ define('COUNTIF', {
   min: 2,
   max: 2,
   fn: ([range, condition], ctx) => {
+    const indexed = indexedConditional(null, [range, condition], ctx);
+    if (indexed) return indexed.count;
+    const mat = matrix(range);
     const test = criterion(ctx.scalar(condition));
-    return flatten([matrix(range)]).filter(test).length;
+    const { rows, cols } = usedWindow(mat, ctx.host);
+    let count = test(null) ? mat.rows * mat.cols - rows * cols : 0;
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) if (test(mat.get(r, c))) count += 1;
+    }
+    return count;
   },
 });
 define('COUNTIFS', {
   min: 2,
   max: MANY,
   fn: (args, ctx) => {
-    const cells = matchingCells(args, ctx);
+    const indexed = indexedConditional(null, args, ctx);
+    if (indexed) return indexed.count;
+    const { rows, cols, ranges } = matchingCells(args, ctx);
+    let maxR = rows;
+    let maxC = cols;
+    let allMatchNull = true;
+    for (const { range, test } of ranges) {
+      const rb = usedWindow(range, ctx.host);
+      if (!test(null)) {
+        allMatchNull = false;
+        maxR = Math.min(maxR, rb.rows);
+        maxC = Math.min(maxC, rb.cols);
+      }
+    }
     let count = 0;
-    for (let r = 0; r < cells.rows; r += 1) {
-      for (let c = 0; c < cells.cols; c += 1) if (cells.test(r, c)) count += 1;
+    if (allMatchNull) {
+      let unionR = 0;
+      let unionC = 0;
+      for (const { range } of ranges) {
+        const rb = usedWindow(range, ctx.host);
+        if (rb.rows > unionR) unionR = rb.rows;
+        if (rb.cols > unionC) unionC = rb.cols;
+      }
+      maxR = Math.min(rows, unionR);
+      maxC = Math.min(cols, unionC);
+      count = rows * cols - maxR * maxC;
+    }
+    for (let r = 0; r < maxR; r += 1) {
+      for (let c = 0; c < maxC; c += 1) {
+        let ok = true;
+        for (let k = 0; k < ranges.length; k += 1) {
+          if (!ranges[k].test(ranges[k].range.get(r, c))) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) count += 1;
+      }
     }
     return count;
   },
 });
-define('SUMIF', { min: 2, max: 3, fn: ([range, condition, values], ctx) => sum(conditional(values ?? range, [range, condition], ctx)) });
-define('SUMIFS', { min: 3, max: MANY, fn: ([values, ...pairs], ctx) => sum(conditional(values, pairs, ctx)) });
-define('AVERAGEIF', { min: 2, max: 3, fn: ([range, condition, values], ctx) => average(conditional(values ?? range, [range, condition], ctx)) });
-define('AVERAGEIFS', { min: 3, max: MANY, fn: ([values, ...pairs], ctx) => average(conditional(values, pairs, ctx)) });
-define('MAXIFS', { min: 3, max: MANY, fn: ([values, ...pairs], ctx) => largest(conditional(values, pairs, ctx)) });
-define('MINIFS', { min: 3, max: MANY, fn: ([values, ...pairs], ctx) => smallest(conditional(values, pairs, ctx)) });
+define('SUMIF', {
+  min: 2,
+  max: 3,
+  fn: ([range, condition, values], ctx) => {
+    const stats = conditionalAggregate(values ?? range, [range, condition], ctx);
+    return cleanSum(stats.sum, Number.isInteger(stats.sum));
+  },
+});
+define('SUMIFS', {
+  min: 3,
+  max: MANY,
+  fn: ([values, ...pairs], ctx) => {
+    const stats = conditionalAggregate(values, pairs, ctx);
+    return cleanSum(stats.sum, Number.isInteger(stats.sum));
+  },
+});
+define('AVERAGEIF', {
+  min: 2,
+  max: 3,
+  fn: ([range, condition, values], ctx) => {
+    const stats = conditionalAggregate(values ?? range, [range, condition], ctx);
+    if (stats.numCount === 0) throw err('#DIV/0!', 'There are no numbers to average');
+    return cleanSum(stats.sum, Number.isInteger(stats.sum)) / stats.numCount;
+  },
+});
+define('AVERAGEIFS', {
+  min: 3,
+  max: MANY,
+  fn: ([values, ...pairs], ctx) => {
+    const stats = conditionalAggregate(values, pairs, ctx);
+    if (stats.numCount === 0) throw err('#DIV/0!', 'There are no numbers to average');
+    return cleanSum(stats.sum, Number.isInteger(stats.sum)) / stats.numCount;
+  },
+});
+define('MAXIFS', { min: 3, max: MANY, fn: ([values, ...pairs], ctx) => conditionalAggregate(values, pairs, ctx).max });
+define('MINIFS', { min: 3, max: MANY, fn: ([values, ...pairs], ctx) => conditionalAggregate(values, pairs, ctx).min });
 
 define('SUMPRODUCT', {
   min: 1,
   max: MANY,
   arrays: true,
-  fn: (args) => {
+  fn: (args, ctx) => {
     const ranges = args.map(matrix);
     for (const range of ranges) requireSameShape(range, ranges[0]);
+    let maxR = 0;
+    let maxC = 0;
+    for (const range of ranges) {
+      const bound = usedWindow(range, ctx.host);
+      if (bound.rows > maxR) maxR = bound.rows;
+      if (bound.cols > maxC) maxC = bound.cols;
+    }
     let total = 0;
-    for (let r = 0; r < ranges[0].rows; r += 1) {
-      for (let c = 0; c < ranges[0].cols; c += 1) {
+    let allInt = true;
+    for (let r = 0; r < maxR; r += 1) {
+      for (let c = 0; c < maxC; c += 1) {
         let product = 1;
         for (const range of ranges) {
           const value: Scalar = range.get(r, c);
@@ -270,9 +543,10 @@ define('SUMPRODUCT', {
           product *= typeof value === 'number' ? value : value === true ? 1 : 0;
         }
         total += product;
+        if (allInt && !Number.isInteger(product)) allInt = false;
       }
     }
-    return Number(total.toPrecision(15));
+    return cleanSum(total, allInt);
   },
 });
 

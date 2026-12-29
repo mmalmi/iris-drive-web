@@ -8,6 +8,7 @@ import {
   err,
   isError,
   isMatrix,
+  isRange,
   textToNumber,
   toBoolean,
   toNumber,
@@ -16,7 +17,7 @@ import {
   type Scalar,
   type Value,
 } from '../values';
-import type { FnContext } from './evaluate';
+import type { EvalHost, FnContext } from './evaluate';
 
 export function num(value: Value, ctx: FnContext): number {
   const result = toNumber(ctx.scalar(value));
@@ -52,17 +53,29 @@ export function matrix(value: Value): Matrix {
   return { rows: 1, cols: 1, get: () => value };
 }
 
+/** The portion of `range` that can contain non-empty cells; everything outside is guaranteed empty. */
+export function usedWindow(range: Matrix, host?: EvalHost): { rows: number; cols: number } {
+  if (!host?.usedBounds || !isRange(range)) return { rows: range.rows, cols: range.cols };
+  const used = host.usedBounds(range.sheetId);
+  if (!used) return { rows: 0, cols: 0 };
+  return {
+    rows: Math.max(0, Math.min(range.rows, used.r2 - range.top + 1)),
+    cols: Math.max(0, Math.min(range.cols, used.c2 - range.left + 1)),
+  };
+}
+
 /**
  * The numbers among the arguments, as SUM counts them: text and TRUE/FALSE
  * inside a range are skipped, while a value typed straight into the formula
  * must be a number.
  */
-export function numbers(args: Value[]): number[] {
+export function numbers(args: Value[], host?: EvalHost): number[] {
   const out: number[] = [];
   for (const arg of args) {
     if (isMatrix(arg)) {
-      for (let r = 0; r < arg.rows; r += 1) {
-        for (let c = 0; c < arg.cols; c += 1) {
+      const { rows, cols } = usedWindow(arg, host);
+      for (let r = 0; r < rows; r += 1) {
+        for (let c = 0; c < cols; c += 1) {
           const value = arg.get(r, c);
           if (typeof value === 'number') out.push(value);
           else if (isError(value)) throw value;
@@ -75,6 +88,27 @@ export function numbers(args: Value[]): number[] {
     }
   }
   return out;
+}
+
+/** Parses an exact equality criterion (no wildcards or inequality), or returns null. */
+export function parseExactCriterion(condition: Scalar): Scalar | undefined {
+  if (isError(condition)) throw condition;
+  let operand: Scalar = condition;
+  if (typeof condition === 'string') {
+    const match = /^(<=|>=|<>|<|>|=)(.*)$/s.exec(condition);
+    let rest = condition;
+    if (match) {
+      if (match[1] !== '=') return undefined;
+      rest = match[2];
+    }
+    const asNumber = textToNumber(rest);
+    const upper = rest.toUpperCase();
+    if (asNumber !== null) operand = asNumber;
+    else if (upper === 'TRUE' || upper === 'FALSE') operand = upper === 'TRUE';
+    else operand = rest;
+  }
+  if (typeof operand === 'string' && operand !== '' && hasWildcard(operand)) return undefined;
+  return operand;
 }
 
 /** Every value among the arguments, ranges unrolled row by row. */

@@ -20,86 +20,15 @@ import { inputToStored } from './edit';
 import type { Engine } from './engine';
 import { tokenize, type RefEnd } from './formula';
 import { NUMBER_FORMATS } from './format';
-import { cellKey, decodeRaw, encodeText, isFormula, isSafeHexColor, MAX_COLS, MAX_ROWS, sanitizeCellStyle, type Book, type CellRaw, type CellStyle, type Sheet } from './model';
+import { cellKey, decodeRaw, encodeText, isFormula, isMapEmpty, isSafeHexColor, sanitizeCellStyle, type Book, type CellRaw, type CellStyle, type Sheet } from './model';
 import { toDisplay } from './refs';
 import { DEFAULT_POINTS } from './cellText';
 import { isError } from './values';
+import { child, children, parseXml, readWorksheetXml, textOf, type XmlNode } from './xlsxXml';
 
-// --- Reading XML ---
-
-export interface XmlNode {
-  name: string;
-  attrs: Record<string, string>;
-  children: XmlNode[];
-  text: string;
-}
-
-function decodeEntities(text: string): string {
-  if (!text.includes('&')) return text;
-  return text.replace(/&(#x[0-9a-f]+|#\d+|lt|gt|amp|quot|apos);/gi, (whole, code: string) => {
-    if (code[0] === '#') {
-      const point = code[1] === 'x' || code[1] === 'X' ? parseInt(code.slice(2), 16) : Number(code.slice(1));
-      return Number.isInteger(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : whole;
-    }
-    return { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }[code.toLowerCase()] ?? whole;
-  });
-}
-
-/** A small reader for the XML in Office files: elements, attributes and text. Prefixes are dropped from names. */
-export function parseXml(source: string): XmlNode {
-  const root: XmlNode = { name: '#root', attrs: {}, children: [], text: '' };
-  const stack = [root];
-  const tag = /<(\/?)([A-Za-z_][\w.:-]*)((?:\s+[\w.:-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[([\s\S]*?)\]\]>|<![A-Z][^>]*>/g;
-  let last = 0;
-  for (let match = tag.exec(source); match; match = tag.exec(source)) {
-    const top = stack[stack.length - 1];
-    if (match.index > last) top.text += decodeEntities(source.slice(last, match.index));
-    last = tag.lastIndex;
-    if (match[5] !== undefined) {
-      top.text += match[5];
-      continue;
-    }
-    if (!match[2]) continue;
-    const name = match[2].replace(/^.*:/, '');
-    if (match[1]) {
-      if (stack.length > 1) stack.pop();
-      continue;
-    }
-    const attrs: Record<string, string> = {};
-    for (const attr of match[3].matchAll(/([\w.:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
-      const value = decodeEntities(attr[2] ?? attr[3] ?? '');
-      attrs[attr[1]] = value;
-      const local = attr[1].replace(/^.*:/, '');
-      if (!(local in attrs)) attrs[local] = value;
-    }
-    const node: XmlNode = { name, attrs, children: [], text: '' };
-    top.children.push(node);
-    if (!match[4]) stack.push(node);
-  }
-  return root;
-}
-
-function child(node: XmlNode | undefined, name: string): XmlNode | undefined {
-  return node?.children.find(entry => entry.name === name);
-}
-
-function children(node: XmlNode | undefined, name: string): XmlNode[] {
-  return node ? node.children.filter(entry => entry.name === name) : [];
-}
-
-/** All the text inside a node, as in a rich text run. */
-function textOf(node: XmlNode | undefined): string {
-  if (!node) return '';
-  if (node.name === 't') return node.text;
-  return node.children.filter(entry => entry.name !== 'rPh').map(textOf).join('');
-}
+export { parseXml, type XmlNode };
 
 // --- Cell references and formulas ---
-
-function readRef(ref: string): { row: number; col: number } | null {
-  const match = /^\$?([A-Z]{1,3})\$?(\d+)$/i.exec(ref);
-  return match ? { row: Number(match[2]) - 1, col: columnIndex(match[1]) } : null;
-}
 
 /** A formula as written for a cell `rows` down and `cols` right of the one it was written for (shared formulas). */
 export function shiftFormula(formula: string, rows: number, cols: number): string {
@@ -256,109 +185,9 @@ export function readXlsx(data: Uint8Array): ImportedSheet[] {
   for (const entry of children(child(child(workbook, 'workbook'), 'sheets'), 'sheet')) {
     if (sheets.length >= MAX_XLSX_SHEETS) break;
     const path = relations.get(entry.attrs['r:id'] ?? entry.attrs.id ?? '') ?? '';
-    const sheetXml = child(xml(path) ?? undefined, 'worksheet');
-    if (!sheetXml) continue;
-    const sheet: ImportedSheet = {
-      name: entry.attrs.name || `Sheet${sheets.length + 1}`,
-      rows: 0,
-      cols: 0,
-      cells: new Map(),
-      widths: new Map(),
-      heights: new Map(),
-      hiddenRows: [],
-      hiddenCols: [],
-      merges: [],
-      freezeRows: 0,
-      freezeCols: 0,
-    };
-    for (const col of children(child(sheetXml, 'cols'), 'col')) {
-      const from = Number(col.attrs.min) - 1;
-      if (!Number.isInteger(from) || from < 0 || from >= MAX_COLS) continue;
-      const to = Math.min(Number(col.attrs.max) - 1, from + 500, MAX_COLS - 1);
-      for (let index = from; index <= to; index += 1) {
-        if (col.attrs.width && col.attrs.customWidth !== '0') {
-          const width = Math.round(Number(col.attrs.width) * 7 + 5);
-          if (Number.isFinite(width) && width > 0) sheet.widths.set(index, width);
-        }
-        if (col.attrs.hidden === '1' || col.attrs.hidden === 'true') sheet.hiddenCols.push(index);
-      }
-    }
-    const shares = new Map<string, { formula: string; row: number; col: number }>();
-    // Cells that hold the result of an array formula, which fills them again here.
-    const arrayResults: Array<{ row: number; col: number; r2: number; c2: number }> = [];
-    let nextRow = 0;
-    for (const row of children(child(sheetXml, 'sheetData'), 'row')) {
-      const rowIndex = row.attrs.r ? Number(row.attrs.r) - 1 : nextRow;
-      if (!Number.isInteger(rowIndex) || rowIndex < 0) continue;
-      nextRow = rowIndex + 1;
-      if (rowIndex >= MAX_ROWS) break;
-      sheet.rows = Math.max(sheet.rows, rowIndex + 1);
-      if (row.attrs.ht && (row.attrs.customHeight === '1' || row.attrs.customHeight === 'true')) {
-        const height = Math.round(Number(row.attrs.ht) / 0.75);
-        if (Number.isFinite(height) && height > 0) sheet.heights.set(rowIndex, height);
-      }
-      if (row.attrs.hidden === '1' || row.attrs.hidden === 'true') sheet.hiddenRows.push(rowIndex);
-      let nextCol = 0;
-      for (const cell of children(row, 'c')) {
-        const place = cell.attrs.r ? readRef(cell.attrs.r) : { row: rowIndex, col: nextCol };
-        if (!place || place.row < 0 || place.row >= MAX_ROWS || place.col < 0 || place.col >= MAX_COLS) continue;
-        nextCol = place.col + 1;
-        const out: { value?: number | string | boolean; formula?: string; style?: CellStyle } = {};
-        const style = styles[Number(cell.attrs.s ?? 0)];
-        if (style && Object.keys(style).length > 0) out.style = style;
-        const f = child(cell, 'f');
-        if (f) {
-          let formula = f.text.trim();
-          if (f.attrs.t === 'shared' && f.attrs.si !== undefined) {
-            const master = shares.get(f.attrs.si);
-            if (formula) shares.set(f.attrs.si, { formula, row: place.row, col: place.col });
-            else if (master) formula = shiftFormula(master.formula, place.row - master.row, place.col - master.col);
-          }
-          if (formula) out.formula = formula.replace(/_xlfn\.|_xlws\./g, '');
-          if (formula && f.attrs.t === 'array') {
-            // A dynamic array (marked by cell metadata) fills cells by itself; an older array formula needs ARRAYFORMULA.
-            if (cell.attrs.cm === undefined) out.formula = `ARRAYFORMULA(${out.formula})`;
-            const [, second] = (f.attrs.ref ?? '').split(':');
-            const end = second ? readRef(second) : null;
-            if (end) arrayResults.push({ row: place.row, col: place.col, r2: end.row, c2: end.col });
-          }
-        }
-        const raw = child(cell, 'v')?.text;
-        const type = cell.attrs.t ?? 'n';
-        if (!out.formula) {
-          if (type === 's') out.value = shared[Number(raw)] ?? '';
-          else if (type === 'inlineStr') out.value = textOf(child(cell, 'is'));
-          else if (type === 'b') out.value = raw === '1';
-          else if (type === 'str' || type === 'e') out.value = raw ?? '';
-          else if (type === 'd' && raw) out.value = raw;
-          else if (raw !== undefined && raw !== '') out.value = Number(raw);
-        }
-        if (out.value === undefined && !out.formula && !out.style) continue;
-        sheet.cells.set(`${place.row}:${place.col}`, out);
-        sheet.cols = Math.max(sheet.cols, place.col + 1);
-        sheet.rows = Math.max(sheet.rows, place.row + 1);
-      }
-    }
-    for (const area of arrayResults) {
-      for (const [key, cell] of sheet.cells) {
-        const [row, col] = key.split(':').map(Number);
-        if ((row === area.row && col === area.col) || row < area.row || col < area.col || row > area.r2 || col > area.c2 || cell.formula) continue;
-        delete cell.value;
-        if (!cell.style) sheet.cells.delete(key);
-      }
-    }
-    for (const merge of children(child(sheetXml, 'mergeCells'), 'mergeCell')) {
-      const [first, second] = (merge.attrs.ref ?? '').split(':');
-      const a = readRef(first ?? '');
-      const b = readRef(second ?? '');
-      if (a && b) sheet.merges.push({ r1: a.row, c1: a.col, r2: b.row, c2: b.col });
-    }
-    const pane = child(child(child(sheetXml, 'sheetViews'), 'sheetView'), 'pane');
-    if (pane && (pane.attrs.state === 'frozen' || pane.attrs.state === 'frozenSplit')) {
-      sheet.freezeRows = Math.max(0, Math.floor(Number(pane.attrs.ySplit ?? 0)));
-      sheet.freezeCols = Math.max(0, Math.floor(Number(pane.attrs.xSplit ?? 0)));
-    }
-    sheets.push(sheet);
+    if (!Object.hasOwn(files, path)) continue;
+    const sheet = readWorksheetXml(strFromU8(files[path]), entry.attrs.name || `Sheet${sheets.length + 1}`, styles, shared, shiftFormula);
+    if (sheet) sheets.push(sheet);
   }
   // Named ranges, as "Sheet1!$B$2:$B$9"; other kinds of names are left out.
   for (const defined of children(child(child(workbook, 'workbook'), 'definedNames'), 'definedName')) {
@@ -391,7 +220,7 @@ export function importXlsx(ctl: SheetController, fileName: string, data: Uint8Ar
   }
   ctl.commitEdit();
   const book = ctl.book;
-  const emptyBefore = book.sheets.length === 1 && book.sheet(book.sheets[0].id).cells.size === 0 && book.sheet(book.sheets[0].id).styles.size === 0
+  const emptyBefore = book.sheets.length === 1 && isMapEmpty(book.sheet(book.sheets[0].id).cells) && !book.sheet(book.sheets[0].id).hasStyles()
     ? book.sheets[0].id
     : null;
   const names = new Map<string, string>();
@@ -421,7 +250,8 @@ export function importXlsx(ctl: SheetController, fileName: string, data: Uint8Ar
     }
     // Formulas name the new sheets, which the book must know by now.
     book.refreshSheets();
-    sheets.forEach((imported, index) => fillSheet(book, book.sheet(ids[index]), imported, names));
+    const anyRenamed = sheets.some(imported => names.get(imported.name.toLowerCase()) !== imported.name);
+    sheets.forEach((imported, index) => fillSheet(book, book.sheet(ids[index]), imported, anyRenamed ? names : null));
     sheets.forEach((imported, index) => {
       for (const [name, cells] of imported.names ?? []) {
         const rect = parseRectName(cells);
@@ -446,27 +276,31 @@ function renameSheetsIn(formula: string, names: Map<string, string>): string {
   return out;
 }
 
-function fillSheet(book: Book, sheet: Sheet, imported: ImportedSheet, names: Map<string, string>): void {
-  const rowId = (row: number) => sheet.rows.ids[row];
-  const colId = (col: number) => sheet.cols.ids[col];
+function fillSheet(book: Book, sheet: Sheet, imported: ImportedSheet, names: Map<string, string> | null): void {
+  const rowIds = sheet.rows.ids;
+  const colIds = sheet.cols.ids;
   for (const [place, cell] of imported.cells) {
-    const [row, col] = place.split(':').map(Number);
-    if (rowId(row) === undefined || colId(col) === undefined) continue;
-    const key = cellKey(rowId(row), colId(col));
+    const colon = place.indexOf(':');
+    const row = Number(place.slice(0, colon));
+    const col = Number(place.slice(colon + 1));
+    const rId = rowIds[row];
+    const cId = colIds[col];
+    if (rId === undefined || cId === undefined) continue;
+    const key = cellKey(rId, cId);
     if (cell.style) sheet.styles.set(key, cell.style);
     let raw: CellRaw | null = null;
-    if (cell.formula) raw = inputToStored(`=${renameSheetsIn(cell.formula, names)}`, book, sheet).raw;
+    if (cell.formula) raw = inputToStored(`=${names ? renameSheetsIn(cell.formula, names) : cell.formula}`, book, sheet).raw;
     else if (typeof cell.value === 'string') raw = cell.value === '' ? null : encodeText(cell.value);
     else if (cell.value !== undefined && (typeof cell.value === 'boolean' || Number.isFinite(cell.value))) raw = cell.value;
     if (raw !== null) sheet.cells.set(key, raw);
   }
-  for (const [col, width] of imported.widths) if (colId(col) !== undefined && width > 0) sheet.props.set(`w:${colId(col)}`, Math.max(24, width));
-  for (const [row, height] of imported.heights) if (rowId(row) !== undefined && height > 0) sheet.props.set(`h:${rowId(row)}`, Math.max(16, height));
-  for (const row of imported.hiddenRows) if (rowId(row) !== undefined) sheet.props.set(`hr:${rowId(row)}`, true);
-  for (const col of imported.hiddenCols) if (colId(col) !== undefined) sheet.props.set(`hc:${colId(col)}`, true);
+  for (const [col, width] of imported.widths) if (colIds[col] !== undefined && width > 0) sheet.props.set(`w:${colIds[col]}`, Math.max(24, width));
+  for (const [row, height] of imported.heights) if (rowIds[row] !== undefined && height > 0) sheet.props.set(`h:${rowIds[row]}`, Math.max(16, height));
+  for (const row of imported.hiddenRows) if (rowIds[row] !== undefined) sheet.props.set(`hr:${rowIds[row]}`, true);
+  for (const col of imported.hiddenCols) if (colIds[col] !== undefined) sheet.props.set(`hc:${colIds[col]}`, true);
   for (const merge of imported.merges) {
-    if (rowId(merge.r2) === undefined || colId(merge.c2) === undefined) continue;
-    sheet.props.set(`m:${rowId(merge.r1)}:${colId(merge.c1)}`, `${rowId(merge.r2)}:${colId(merge.c2)}`);
+    if (rowIds[merge.r2] === undefined || colIds[merge.c2] === undefined) continue;
+    sheet.props.set(`m:${rowIds[merge.r1]}:${colIds[merge.c1]}`, `${rowIds[merge.r2]}:${colIds[merge.c2]}`);
   }
   if (imported.freezeRows > 0) sheet.props.set('freezeRows', imported.freezeRows);
   if (imported.freezeCols > 0) sheet.props.set('freezeCols', imported.freezeCols);
@@ -491,6 +325,7 @@ class StyleTable {
   private readonly formats = new Map<string, number>();
   private readonly xfs = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'];
   private readonly byKey = new Map<string, number>([['{}', 0]]);
+  private readonly byRef = new WeakMap<CellStyle, number>();
 
   private index(list: string[], entry: string): number {
     const found = list.indexOf(entry);
@@ -515,10 +350,15 @@ class StyleTable {
 
   /** The number of the style for a look, adding it the first time. */
   of(rawStyle: CellStyle): number {
+    const byRef = this.byRef.get(rawStyle);
+    if (byRef !== undefined) return byRef;
     const style = sanitizeCellStyle(rawStyle);
     const key = JSON.stringify(style);
     const known = this.byKey.get(key);
-    if (known !== undefined) return known;
+    if (known !== undefined) {
+      this.byRef.set(rawStyle, known);
+      return known;
+    }
     const font = `<font>${style.b ? '<b/>' : ''}${style.i ? '<i/>' : ''}${style.s ? '<strike/>' : ''}${style.u ? '<u/>' : ''}`
       + `<sz val="${style.fs ?? DEFAULT_POINTS}"/>${style.c ? `<color rgb="${argb(style.c)}"/>` : ''}<name val="Arial"/></font>`;
     const fill = style.bg ? `<fill><patternFill patternType="solid"><fgColor rgb="${argb(style.bg)}"/><bgColor indexed="64"/></patternFill></fill>` : this.fills[0];
@@ -542,6 +382,7 @@ class StyleTable {
       + `${alignment ? ` applyAlignment="1">${alignment}</xf>` : '/>'}`);
     const id = this.xfs.length - 1;
     this.byKey.set(key, id);
+    this.byRef.set(rawStyle, id);
     return id;
   }
 
@@ -605,6 +446,11 @@ function excelFormula(text: string): { formula: string; array: boolean } {
   return { formula: formula.trim(), array };
 }
 
+function hasStyleProps(style: CellStyle): boolean {
+  for (const _ in style) return true;
+  return false;
+}
+
 function sheetXml(book: Book, engine: Engine, sheet: Sheet, styles: StyleTable, usage: { dynamicArrays: boolean }): string {
   const used = engine.usedRect(sheet);
   const merges = sheet.merges();
@@ -642,7 +488,7 @@ function sheetXml(book: Book, engine: Engine, sheet: Sheet, styles: StyleTable, 
       // Formulas' results keep the number format they show with, such as a date.
       const implied = (spilled || isFormula(raw)) && !style.nf ? engine.formatAt(sheet, row, col) : undefined;
       if (implied) style = { ...style, nf: implied };
-      const s = Object.keys(style).length > 0 ? styles.of(style) : 0;
+      const s = hasStyleProps(style) ? styles.of(style) : 0;
       if (raw === undefined && !spilled && s === 0) continue;
       const ref = `${columnName(col)}${row + 1}`;
       const sAttr = s ? ` s="${s}"` : '';

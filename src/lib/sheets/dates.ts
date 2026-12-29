@@ -140,18 +140,30 @@ export interface ParsedDate {
 /** Reads a date, a time or both as a person would type them; `order` says how to read 1/2/2026. */
 export function parseDateText(input: string, order: DateOrder = 'mdy'): ParsedDate | null {
   const text = input.trim();
-  const onlyTime = TIME_ONLY.exec(text);
-  if (onlyTime) {
-    const time = timeFromMatch(onlyTime[1], onlyTime[2], onlyTime[3], onlyTime[4]);
-    return time === null ? null : { serial: time, kind: 'time' };
+  const len = text.length;
+  if (len < 4 || len > 40) return null;
+  const first = text.charCodeAt(0);
+  const startsDigit = first >= 48 && first <= 57;
+  const startsLetter = (first >= 65 && first <= 90) || (first >= 97 && first <= 122);
+  if (!startsDigit && !startsLetter) return null;
+  if (startsDigit && text.includes(':')) {
+    const onlyTime = TIME_ONLY.exec(text);
+    if (onlyTime) {
+      const time = timeFromMatch(onlyTime[1], onlyTime[2], onlyTime[3], onlyTime[4]);
+      return time === null ? null : { serial: time, kind: 'time' };
+    }
   }
-  for (const { pattern, read } of DATE_PATTERNS) {
+  const from = startsLetter ? 4 : 0;
+  const to = startsLetter ? 5 : 4;
+  if (startsLetter && !text.includes(' ')) return null;
+  for (let i = from; i < to; i += 1) {
+    const { pattern, read } = DATE_PATTERNS[i];
     const match = pattern.exec(text);
     if (!match) continue;
     const ymd = read(match, order);
     if (!ymd || !isValidYmd(ymd[0], ymd[1], ymd[2])) return null;
     const days = serialFromYmd(ymd[0], ymd[1], ymd[2]);
-    const slashes = /^\d{1,2}\//.test(text)
+    const slashes = i === 1
       ? { order: (isSlashDayFirst(Number(match[1]), Number(match[2]), order) ? 'dmy' : 'mdy') as DateOrder }
       : {};
     const rest = text.slice(match[0].length).replace(/^[T ]\s*/, '');

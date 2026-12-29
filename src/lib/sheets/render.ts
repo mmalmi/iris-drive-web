@@ -131,6 +131,12 @@ function alignOf(style: CellStyle, value: Scalar): Align {
   return 'l';
 }
 
+interface DrawState {
+  font: string;
+  fill: string;
+  align: CanvasTextAlign | '';
+}
+
 function drawCellText(
   ctx: CanvasRenderingContext2D,
   scene: GridScene,
@@ -138,13 +144,14 @@ function drawCellText(
   pane: Pane,
   row: number,
   col: number,
+  value: Scalar,
   occupied: (col: number) => boolean,
   /** The block of merged cells the text spreads over, on the canvas. */
   area?: { x: number; y: number; width: number; height: number },
+  state?: DrawState,
 ): void {
   const { sheet, engine, cols, rows } = scene;
   if (!area && (rows.size(row) === 0 || cols.size(col) === 0)) return;
-  const value = engine.valueAt(sheet, row, col);
   if (value === null || value === '') return;
   const style = lookAt(scene, row, col);
   const control = scene.extras?.control(row, col) ?? null;
@@ -160,14 +167,17 @@ function drawCellText(
   const width = area ? area.width : cols.size(col);
   const height = area ? area.height : rows.size(row);
   if (width <= 0 || height <= 0) return;
+  const listInset = control === 'list' ? LIST_ARROW : 0;
   const inner = width - CELL_PAD_X * 2 - (control === 'list' ? LIST_ARROW - 2 : 0);
   const lines = style.w || text.includes('\n') ? wrapText(text, font, style.w ? Math.max(8, inner) : null) : null;
 
   let clipLeft = x;
-  let clipRight = x + width - (control === 'list' ? LIST_ARROW : 0);
+  let clipRight = x + width - listInset;
+  let overflows = false;
   if (!lines) {
     const needed = textWidth(text, font);
     if (needed > inner) {
+      overflows = true;
       if (typeof value === 'number') {
         // A number cut short reads as another number. Without a format it is
         // rounded until it fits; otherwise the cell shows that it does not fit.
@@ -193,21 +203,11 @@ function drawCellText(
     }
   }
 
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(clipLeft, y, clipRight - clipLeft - 1, height - 1);
-  ctx.clip();
-  if (clipLeft < x || clipRight > x + width) {
-    // Cover the grid lines the text runs across.
-    ctx.fillStyle = style.bg || theme.sheet;
-    ctx.fillRect(clipLeft, y, clipRight - clipLeft - 1, height - 1);
-  }
-  ctx.font = font;
+  const needsClip = !state || lines !== null || overflows || height < lineHeight + TEXT_PAD_Y;
   // A link is drawn as one: in the link colour unless the cell has its own, and underlined.
   const link = typeof value === 'string' && engine.linkAt(sheet, row, col) !== null;
-  ctx.fillStyle = style.c || (isError(value) ? theme.error : link ? theme.link : style.bg ? readableOn(style.bg, theme.text) : theme.text);
-  ctx.textBaseline = 'alphabetic';
-  ctx.textAlign = align === 'l' ? 'left' : align === 'r' ? 'right' : 'center';
+  const textFill = style.c || (isError(value) ? theme.error : link ? theme.link : style.bg ? readableOn(style.bg, theme.text) : theme.text);
+  const canvasAlign: CanvasTextAlign = align === 'l' ? 'left' : align === 'r' ? 'right' : 'center';
   const right = x + width - (control === 'list' ? LIST_ARROW - 2 : 0);
   const textX = align === 'l' ? x + CELL_PAD_X : align === 'r' ? right - CELL_PAD_X : (x + right) / 2;
   const shown = lines ?? [text];
@@ -220,18 +220,56 @@ function drawCellText(
   else if (style.va === 'm') firstBaseline = Math.max(topBaseline, y + Math.round((height - 1 - block) / 2) + inLine);
   else firstBaseline = y + height - textBottom(px) - (shown.length - 1) * lineHeight;
   const thickness = Math.max(1, Math.round(px / 13));
-  shown.forEach((line, index) => {
-    const baseline = firstBaseline + index * lineHeight;
-    ctx.fillText(line, textX, baseline);
-    const underline = style.u || link;
-    if (style.s || underline) {
-      const lineWidth = textWidth(line, font);
-      const left = align === 'l' ? textX : align === 'r' ? textX - lineWidth : textX - lineWidth / 2;
-      ctx.fillRect(left, style.s ? Math.round(baseline - px * 0.32) : Math.round(baseline + 2), lineWidth, thickness);
-      if (style.s && underline) ctx.fillRect(left, Math.round(baseline + 2), lineWidth, thickness);
+  const underline = Boolean(style.u || link);
+
+  if (needsClip) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(clipLeft, y, clipRight - clipLeft - 1, height - 1);
+    ctx.clip();
+    if (clipLeft < x || clipRight > x + width) {
+      // Cover the grid lines the text runs across.
+      ctx.fillStyle = style.bg || theme.sheet;
+      ctx.fillRect(clipLeft, y, clipRight - clipLeft - 1, height - 1);
     }
-  });
-  ctx.restore();
+    ctx.font = font;
+    ctx.fillStyle = textFill;
+    ctx.textBaseline = 'alphabetic';
+    ctx.textAlign = canvasAlign;
+    for (let index = 0; index < shown.length; index += 1) {
+      const line = shown[index];
+      const baseline = firstBaseline + index * lineHeight;
+      ctx.fillText(line, textX, baseline);
+      if (style.s || underline) {
+        const lineWidth = textWidth(line, font);
+        const left = align === 'l' ? textX : align === 'r' ? textX - lineWidth : textX - lineWidth / 2;
+        ctx.fillRect(left, style.s ? Math.round(baseline - px * 0.32) : Math.round(baseline + 2), lineWidth, thickness);
+        if (style.s && underline) ctx.fillRect(left, Math.round(baseline + 2), lineWidth, thickness);
+      }
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (state.font !== font) {
+    ctx.font = font;
+    state.font = font;
+  }
+  if (state.fill !== textFill) {
+    ctx.fillStyle = textFill;
+    state.fill = textFill;
+  }
+  if (state.align !== canvasAlign) {
+    ctx.textAlign = canvasAlign;
+    state.align = canvasAlign;
+  }
+  ctx.fillText(text, textX, firstBaseline);
+  if (style.s || underline) {
+    const lineWidth = textWidth(text, font);
+    const left = align === 'l' ? textX : align === 'r' ? textX - lineWidth : textX - lineWidth / 2;
+    ctx.fillRect(left, style.s ? Math.round(firstBaseline - px * 0.32) : Math.round(firstBaseline + 2), lineWidth, thickness);
+    if (style.s && underline) ctx.fillRect(left, Math.round(firstBaseline + 2), lineWidth, thickness);
+  }
 }
 
 /** Draws one border line along a row or column edge. `at` is the grid line's pixel. */
@@ -263,7 +301,7 @@ function drawLine(ctx: CanvasRenderingContext2D, value: string, color: string, h
   else ctx.fillRect(start, reach, thickness, length + thickness - 1);
 }
 
-function drawBorders(ctx: CanvasRenderingContext2D, scene: GridScene, theme: GridTheme, pane: Pane): void {
+function drawBorders(ctx: CanvasRenderingContext2D, scene: GridScene, theme: GridTheme, pane: Pane, hasMerges: boolean): void {
   const { sheet, rows, cols } = scene;
   /**
    * A line without a colour of its own is drawn in the text colour, so it
@@ -276,31 +314,43 @@ function drawBorders(ctx: CanvasRenderingContext2D, scene: GridScene, theme: Gri
     return fill && lookAt(scene, otherRow, otherCol).bg ? readableOn(fill, theme.text) : theme.text;
   };
   const inside = (row: number, col: number, row2: number, col2: number) => {
+    if (!hasMerges) return false;
     const m = sheet.mergeAt(row, col);
     return m !== null && row2 >= m.r1 && row2 <= m.r2 && col2 >= m.c1 && col2 <= m.c2;
   };
+  const colSpan = pane.colTo - pane.colFrom + 1;
+  const readRow = (r: number): CellStyle[] => {
+    const out: CellStyle[] = new Array(colSpan + 1);
+    for (let i = 0; i <= colSpan; i += 1) out[i] = sheet.styleAt(r, pane.colFrom + i);
+    return out;
+  };
+  let curStyles = readRow(pane.rowFrom);
+  let nextStyles = readRow(pane.rowFrom + 1);
   for (let row = pane.rowFrom; row <= pane.rowTo; row += 1) {
+    if (row > pane.rowFrom) {
+      curStyles = nextStyles;
+      nextStyles = readRow(row + 1);
+    }
     if (rows.size(row) === 0) continue;
     const top = pane.offsetY + rows.start(row) - 1;
     const bottom = pane.offsetY + rows.end(row) - 1;
+    const height = rows.size(row);
     for (let col = pane.colFrom; col <= pane.colTo; col += 1) {
       if (cols.size(col) === 0) continue;
+      const ci = col - pane.colFrom;
+      const own = curStyles[ci];
+      const below = own.bb || nextStyles[ci].bt;
+      const after = own.br || curStyles[ci + 1].bl;
+      const above = row === pane.rowFrom ? (own.bt || (row > 0 ? sheet.styleAt(row - 1, col).bb : undefined)) : undefined;
+      const before = col === pane.colFrom ? (own.bl || (col > 0 ? sheet.styleAt(row, col - 1).br : undefined)) : undefined;
+      if (!below && !after && !above && !before) continue;
       const left = pane.offsetX + cols.start(col) - 1;
       const right = pane.offsetX + cols.end(col) - 1;
       const width = cols.size(col);
-      const height = rows.size(row);
-      const below = sheet.borderAt(row, col, 'bb');
       if (below && !inside(row, col, row + 1, col)) drawLine(ctx, below, colorOf(below, row, col, row + 1, col), true, bottom, left, width + 1);
-      const after = sheet.borderAt(row, col, 'br');
       if (after && !inside(row, col, row, col + 1)) drawLine(ctx, after, colorOf(after, row, col, row, col + 1), false, right, top, height + 1);
-      if (row === pane.rowFrom) {
-        const above = sheet.borderAt(row, col, 'bt');
-        if (above && !inside(row, col, row - 1, col)) drawLine(ctx, above, colorOf(above, row, col, row - 1, col), true, top, left, width + 1);
-      }
-      if (col === pane.colFrom) {
-        const before = sheet.borderAt(row, col, 'bl');
-        if (before && !inside(row, col, row, col - 1)) drawLine(ctx, before, colorOf(before, row, col, row, col - 1), false, left, top, height + 1);
-      }
+      if (above && !inside(row, col, row - 1, col)) drawLine(ctx, above, colorOf(above, row, col, row - 1, col), true, top, left, width + 1);
+      if (before && !inside(row, col, row, col - 1)) drawLine(ctx, before, colorOf(before, row, col, row, col - 1), false, left, top, height + 1);
     }
   }
 }
@@ -325,16 +375,31 @@ function drawPaneCells(ctx: CanvasRenderingContext2D, scene: GridScene, theme: G
     if (cols.size(col) > 0) ctx.fillRect(pane.offsetX + cols.end(col) - 1, pane.y, 1, bottom - pane.y);
   }
 
-  const merges = sheet.merges().filter(m => m.r1 <= pane.rowTo && m.r2 >= pane.rowFrom && m.c1 <= pane.colTo && m.c2 >= pane.colFrom);
-  const merged = (row: number, col: number) => merges.length > 0 && sheet.mergeAt(row, col) !== null;
+  const allMerges = sheet.merges();
+  const merges = allMerges.length > 0
+    ? allMerges.filter(m => m.r1 <= pane.rowTo && m.r2 >= pane.rowFrom && m.c1 <= pane.colTo && m.c2 >= pane.colFrom)
+    : [];
+  const hasMerges = merges.length > 0;
+  const merged = (row: number, col: number) => hasMerges && sheet.mergeAt(row, col) !== null;
 
   // Fills cover the lines around their cell, so a coloured block reads as one.
-  for (let row = pane.rowFrom; row <= pane.rowTo; row += 1) {
-    for (let col = pane.colFrom; col <= pane.colTo; col += 1) {
-      const fill = lookAt(scene, row, col).bg;
-      if (!fill || rows.size(row) === 0 || cols.size(col) === 0 || merged(row, col)) continue;
-      ctx.fillStyle = fill;
-      ctx.fillRect(pane.offsetX + cols.start(col) - 1, pane.offsetY + rows.start(row) - 1, cols.size(col) + 1, rows.size(row) + 1);
+  if (scene.extras !== null || sheet.hasStyles()) {
+    let lastFill = '';
+    for (let row = pane.rowFrom; row <= pane.rowTo; row += 1) {
+      const rowH = rows.size(row);
+      if (rowH === 0) continue;
+      const y = pane.offsetY + rows.start(row) - 1;
+      for (let col = pane.colFrom; col <= pane.colTo; col += 1) {
+        const colW = cols.size(col);
+        if (colW === 0) continue;
+        const fill = lookAt(scene, row, col).bg;
+        if (!fill || merged(row, col)) continue;
+        if (lastFill !== fill) {
+          ctx.fillStyle = fill;
+          lastFill = fill;
+        }
+        ctx.fillRect(pane.offsetX + cols.start(col) - 1, y, colW + 1, rowH + 1);
+      }
     }
   }
 
@@ -354,38 +419,51 @@ function drawPaneCells(ctx: CanvasRenderingContext2D, scene: GridScene, theme: G
     else ctx.fillRect(area.x, area.y, area.width - 1, area.height - 1);
   }
 
-  for (let row = pane.rowFrom; row <= pane.rowTo; row += 1) {
-    if (rows.size(row) === 0) continue;
-    // A cell another formula's result fills shows that value.
-    const empty = (col: number) => sheet.isEmpty(row, col) && !engine.isSpilled(sheet, row, col);
-    const occupied = (col: number) => !empty(col) || merged(row, col) || (editing !== null && editing.row === row && editing.col === col);
-    // Text from a cell left of the view may run into it.
-    let first = pane.colFrom;
-    for (let col = pane.colFrom - 1; col >= Math.max(0, pane.colFrom - OVERFLOW_REACH); col -= 1) {
-      if (!empty(col)) {
-        first = col;
-        break;
+  const used = engine.usedRect(sheet);
+  const textState: DrawState = { font: '', fill: '', align: '' };
+  ctx.textBaseline = 'alphabetic';
+
+  if (used) {
+    const maxRow = Math.min(pane.rowTo, used.r2);
+    const maxCol = used.c2;
+    for (let row = pane.rowFrom; row <= maxRow; row += 1) {
+      if (rows.size(row) === 0) continue;
+      // A cell another formula's result fills shows that value.
+      const empty = (col: number) => col > maxCol || (sheet.isEmpty(row, col) && !engine.isSpilled(sheet, row, col));
+      const occupied = (col: number) => !empty(col) || merged(row, col) || (editing !== null && editing.row === row && editing.col === col);
+      // Text from a cell left of the view may run into it.
+      let first = Math.min(pane.colFrom, maxCol + 1);
+      for (let col = Math.min(pane.colFrom - 1, maxCol); col >= Math.max(0, pane.colFrom - OVERFLOW_REACH); col -= 1) {
+        if (!empty(col)) {
+          first = col;
+          break;
+        }
       }
-    }
-    let last = pane.colTo;
-    for (let col = pane.colTo + 1; col <= Math.min(cols.count - 1, pane.colTo + OVERFLOW_REACH); col += 1) {
-      if (!empty(col)) {
-        last = col;
-        break;
+      let last = Math.min(pane.colTo, maxCol);
+      for (let col = pane.colTo + 1; col <= Math.min(maxCol, cols.count - 1, pane.colTo + OVERFLOW_REACH); col += 1) {
+        if (!empty(col)) {
+          last = col;
+          break;
+        }
       }
-    }
-    for (let col = first; col <= last; col += 1) {
-      if (editing && editing.row === row && editing.col === col) continue;
-      if (empty(col) || merged(row, col)) continue;
-      drawCellText(ctx, scene, theme, pane, row, col, occupied);
+      for (let col = first; col <= last; col += 1) {
+        if (editing && editing.row === row && editing.col === col) continue;
+        if (merged(row, col)) continue;
+        const value = engine.valueAt(sheet, row, col);
+        if (value === null || value === '') continue;
+        drawCellText(ctx, scene, theme, pane, row, col, value, occupied, undefined, textState);
+      }
     }
   }
   for (const m of merges) {
     if (editing && editing.row === m.r1 && editing.col === m.c1) continue;
-    if (!sheet.isEmpty(m.r1, m.c1)) drawCellText(ctx, scene, theme, pane, m.r1, m.c1, () => true, areaOf(m));
+    const value = engine.valueAt(sheet, m.r1, m.c1);
+    if (value !== null && value !== '' && !sheet.isEmpty(m.r1, m.c1)) {
+      drawCellText(ctx, scene, theme, pane, m.r1, m.c1, value, () => true, areaOf(m), textState);
+    }
   }
 
-  if (sheet.hasBorders()) drawBorders(ctx, scene, theme, pane);
+  if (sheet.hasBorders()) drawBorders(ctx, scene, theme, pane, hasMerges);
   if (scene.extras?.any) drawControls(ctx, scene, theme, pane);
 
   const header = scene.filterHeader;
@@ -564,7 +642,7 @@ function drawPaneOverlays(ctx: CanvasRenderingContext2D, scene: GridScene, theme
         const shows = !sheet.isEmpty(active.row, active.col) || engine.isSpilled(sheet, active.row, active.col);
         if (!(scene.editing && scene.editing.row === active.row && scene.editing.col === active.col) && shows) {
           const many = activeRect.r2 > activeRect.r1 || activeRect.c2 > activeRect.c1;
-          drawCellText(ctx, scene, theme, pane, active.row, active.col, () => true, many ? {
+          drawCellText(ctx, scene, theme, pane, active.row, active.col, engine.valueAt(sheet, active.row, active.col), () => true, many ? {
             x: pane.offsetX + scene.cols.start(activeRect.c1),
             y: pane.offsetY + scene.rows.start(activeRect.r1),
             width: scene.cols.end(activeRect.c2) - scene.cols.start(activeRect.c1),
