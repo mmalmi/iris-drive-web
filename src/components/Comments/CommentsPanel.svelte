@@ -5,19 +5,21 @@
    */
   import type { Snippet } from 'svelte';
   import type { CommentsStore } from '../../lib/comments';
-  import type { CommentsState } from '../../lib/comments/types';
+  import type { CommentsState, CommentThread } from '../../lib/comments/types';
   import { Avatar, Name } from '../User';
   import { npubToPubkey } from '../../nostr';
 
   interface Props {
     commentsStore: CommentsStore;
+    /** Optional pre-subscribed state from the parent editor to avoid duplicate Yjs materializations. */
+    commentsState?: CommentsState;
     sharedThreads?: Snippet;
     userNpub: string | null;
     onClickThread?: (threadId: string) => void;
     onDeleteThread?: (threadId: string) => void;
   }
 
-  let { commentsStore, sharedThreads, userNpub, onClickThread, onDeleteThread }: Props = $props();
+  let { commentsStore, commentsState: externalState, sharedThreads, userNpub, onClickThread, onDeleteThread }: Props = $props();
 
   // Close panel on Escape key
   $effect(() => {
@@ -31,28 +33,35 @@
     return () => document.removeEventListener('keydown', handleKeyDown);
   });
 
-  let commentsState = $state<CommentsState>({ threads: new Map(), activeThreadId: null, panelOpen: false });
+  let subscribedState = $state<CommentsState>({ threads: new Map(), activeThreadId: null, panelOpen: false });
   let replyInputs = $state<Record<string, string>>({});
   let showResolved = $state(false);
 
-  // Subscribe to comments store
+  // Subscribe only when the parent did not already pass live commentsState.
   $effect(() => {
+    if (externalState) return;
     const unsub = commentsStore.subscribe((newState) => {
-      commentsState = newState;
+      subscribedState = newState;
     });
     return unsub;
   });
 
-  // Get threads as array, sorted by creation time (newest first)
-  let threads = $derived(
-    Array.from(commentsState.threads.values())
-      .filter(t => showResolved || !t.resolved)
-      .sort((a, b) => b.createdAt - a.createdAt)
-  );
+  let commentsState = $derived(externalState ?? subscribedState);
 
-  let resolvedCount = $derived(
-    Array.from(commentsState.threads.values()).filter(t => t.resolved).length
-  );
+  // Compute visible threads and resolved count in one pass.
+  let threadSummary = $derived.by(() => {
+    const visible: CommentThread[] = [];
+    let resolved = 0;
+    for (const thread of commentsState.threads.values()) {
+      if (thread.resolved) resolved += 1;
+      if (showResolved || !thread.resolved) visible.push(thread);
+    }
+    visible.sort((a, b) => b.createdAt - a.createdAt);
+    return { visible, resolved };
+  });
+
+  let threads = $derived(threadSummary.visible);
+  let resolvedCount = $derived(threadSummary.resolved);
 
   function handleReply(threadId: string) {
     const content = replyInputs[threadId]?.trim();

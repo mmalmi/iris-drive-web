@@ -7,6 +7,7 @@
    */
   import { untrack } from 'svelte';
   import type { Editor } from '@tiptap/core';
+  import type { Transaction } from '@tiptap/pm/state';
 
   interface Props {
     editor: Editor;
@@ -20,25 +21,6 @@
   let field: HTMLInputElement | undefined = $state();
   let address = $state('');
 
-  // The editor is not reactive; count its changes so the menu follows the cursor.
-  let changes = $state(0);
-  $effect(() => {
-    const current = editor;
-    let listening = true;
-    const bump = () => {
-      queueMicrotask(() => {
-        if (listening) changes += 1;
-      });
-    };
-    current.on('transaction', bump);
-    window.addEventListener('resize', bump);
-    return () => {
-      listening = false;
-      current.off('transaction', bump);
-      window.removeEventListener('resize', bump);
-    };
-  });
-
   const SAFE_HREF_RE = /^(?:https?:\/\/|mailto:|tel:)/i;
 
   function safeHrefOf(value: string): string | null {
@@ -47,22 +29,78 @@
     return SAFE_HREF_RE.test(trimmed) ? trimmed : null;
   }
 
-  let href = $derived.by(() => {
-    void changes;
-    if (editor.isDestroyed || !editor.isActive('link')) return '';
-    return String(editor.getAttributes('link').href ?? '');
-  });
-  let safeHref = $derived(safeHrefOf(href));
+  function activeLinkHref(current: Editor): string {
+    if (current.isDestroyed) return '';
+    const { state } = current;
+    if (state.selection.empty) {
+      const marks = state.storedMarks || state.selection.$from.marks();
+      const linkMark = marks.find((mark) => mark.type.name === 'link');
+      return linkMark ? String(linkMark.attrs.href ?? '') : '';
+    }
+    if (!current.isActive('link')) return '';
+    return String(current.getAttributes('link').href ?? '');
+  }
 
-  /** Below the cursor, kept inside the page. */
-  let place = $derived.by(() => {
-    void changes;
-    void editing;
-    if (editor.isDestroyed || (!href && !editing)) return null;
-    const at = editor.view.coordsAtPos(editor.state.selection.from);
+  let href = $state('');
+  let safeHref = $derived(safeHrefOf(href));
+  let place = $state.raw<{ left: number; top: number } | null>(null);
+
+  function computePlace(current: Editor): { left: number; top: number } | null {
+    if (current.isDestroyed) return null;
+    const at = current.view.coordsAtPos(current.state.selection.from);
     const box = page.getBoundingClientRect();
     const left = Math.max(8, Math.min(at.left - box.left, box.width - 328));
     return { left, top: at.bottom - box.top + 6 };
+  }
+
+  function syncLinkMenu(current: Editor, forcePosition = false): void {
+    const nextHref = activeLinkHref(current);
+    const wasVisible = !!href || editing;
+    const isVisible = !!nextHref || editing;
+    if (nextHref !== href) href = nextHref;
+    if (!isVisible) {
+      if (place !== null) place = null;
+      return;
+    }
+    if (forcePosition || !wasVisible || nextHref || editing) {
+      const nextPlace = computePlace(current);
+      if (!place || !nextPlace || place.left !== nextPlace.left || place.top !== nextPlace.top) {
+        place = nextPlace;
+      }
+    }
+  }
+
+  $effect(() => {
+    const current = editor;
+    let listening = true;
+    let scheduled = false;
+    syncLinkMenu(current, true);
+    const onTransaction = ({ transaction }: { transaction: Transaction }) => {
+      if (!transaction.docChanged && !transaction.selectionSet && !transaction.storedMarksSet) return;
+      if (scheduled) return;
+      // Fast exit while writing plain text outside any link: zero microtask or layout work.
+      if (!editing && !href && !activeLinkHref(current)) return;
+      scheduled = true;
+      queueMicrotask(() => {
+        scheduled = false;
+        if (listening) syncLinkMenu(current, true);
+      });
+    };
+    current.on('transaction', onTransaction);
+    return () => {
+      listening = false;
+      current.off('transaction', onTransaction);
+    };
+  });
+
+  // Reposition on window resize only while the bubble or editor is shown.
+  $effect(() => {
+    const visible = Boolean(href || editing);
+    if (!visible) return;
+    syncLinkMenu(editor, true);
+    const onResize = () => syncLinkMenu(editor, true);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
   });
 
   $effect(() => {

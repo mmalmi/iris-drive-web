@@ -11,8 +11,11 @@
     DriveDocument,
     attachmentFilename,
   } from '../../lib/yjs';
-  import { VERSION_ORIGIN, createYjsTiptapEditor, insertPicture, textUndoManager } from '../../lib/yjs/tiptapEditor';
   import { flashPresence } from '../../lib/yjs/presence.svelte';
+
+  type TiptapModule = typeof import('../../lib/yjs/tiptapEditor');
+  type ToolbarComponent = typeof import('./EditorToolbar.svelte').default;
+  type LinkMenuComponent = typeof import('./DocumentLinkMenu.svelte').default;
 
   const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
@@ -34,17 +37,34 @@
   let pendingCommentSelection = $state<{ from: number; to: number; text: string } | null>(null);
   let notice = $state('');
   let linkEditing = $state(false);
+  let tiptapModule = $state.raw<TiptapModule | undefined>(undefined);
+  let toolbarComponent = $state.raw<ToolbarComponent | undefined>(undefined);
+  let linkMenuComponent = $state.raw<LinkMenuComponent | undefined>(undefined);
+
+  let resolveMountedImages: (() => void) | undefined;
+  let resolveVersionImages: (() => void) | undefined;
 
   // svelte-ignore state_referenced_locally
   const drive = new DriveDocument(dirName, {
     onStored: () => {
-      for (const img of editorElement?.querySelectorAll('img') ?? []) resolveImageSrc(img);
+      resolveMountedImages?.();
+      resolveVersionImages?.();
     },
   });
   let canEdit = $derived(drive.canEdit);
 
   $effect(() => {
     if (editor && editor.isEditable !== canEdit) editor.setEditable(canEdit);
+  });
+
+  $effect(() => {
+    if (!canEdit) return;
+    if (!toolbarComponent) {
+      void import('./EditorToolbar.svelte').then(module => { toolbarComponent = module.default; });
+    }
+    if (!linkMenuComponent) {
+      void import('./DocumentLinkMenu.svelte').then(module => { linkMenuComponent = module.default; });
+    }
   });
 
   /** Shows an attachment once this browser knows where it is; until then the image stays empty. */
@@ -68,7 +88,7 @@
     notice = '';
     try {
       const filename = await drive.addAttachment(file);
-      insertPicture(editor, { src: `${ATTACHMENT_SCHEME}${filename}`, alt: file.name }, at);
+      tiptapModule?.insertPicture(editor, { src: `${ATTACHMENT_SCHEME}${filename}`, alt: file.name }, at);
     } catch (error) {
       console.error('[Document] Could not add image:', error);
       notice = 'Could not add the image.';
@@ -77,10 +97,24 @@
 
   onMount(() => {
     void (async () => {
-      if (!await drive.open()) return;
+      // Load the stored document in parallel with the rich-text editor bundle so
+      // storage/network fetches begin immediately instead of waiting on Tiptap.
+      const tiptapPromise = import('../../lib/yjs/tiptapEditor');
+      const toolbarPromise = drive.canEdit ? import('./EditorToolbar.svelte').then(module => module.default) : Promise.resolve(undefined);
+      const linkMenuPromise = drive.canEdit ? import('./DocumentLinkMenu.svelte').then(module => module.default) : Promise.resolve(undefined);
+      const [opened, tiptap, loadedToolbar, loadedLinkMenu] = await Promise.all([
+        drive.open(),
+        tiptapPromise,
+        toolbarPromise,
+        linkMenuPromise,
+      ]);
+      if (!opened) return;
+      tiptapModule = tiptap;
+      if (loadedToolbar) toolbarComponent = loadedToolbar;
+      if (loadedLinkMenu) linkMenuComponent = loadedLinkMenu;
       await tick();
       if (!editorElement) return;
-      const setup = createYjsTiptapEditor({
+      const setup = tiptap.createYjsTiptapEditor({
         element: editorElement,
         ydoc: drive.ydoc,
         canEdit,
@@ -104,6 +138,7 @@
       });
       editor = setup.editor;
       commentsStore = setup.commentsStore;
+      resolveMountedImages = setup.resolveImages;
       // Going to someone from the header: their caret, and so their selection, comes into view.
       drive.presence.finder = {
         can: state => !!state.cursor,
@@ -121,10 +156,11 @@
   $effect(() => {
     const shown = drive.preview;
     const element = versionElement;
-    if (!shown || !element) return;
+    const tiptap = tiptapModule;
+    if (!shown || !element || !tiptap) return;
     const ydoc = new Y.Doc();
     Y.applyUpdate(ydoc, shown.update);
-    const setup = untrack(() => createYjsTiptapEditor({
+    const setup = untrack(() => tiptap.createYjsTiptapEditor({
       element,
       ydoc,
       canEdit: false,
@@ -136,7 +172,9 @@
       onCommentsState: () => {},
       onLinkShortcut: () => {},
     }));
+    resolveVersionImages = setup.resolveImages;
     return () => {
+      resolveVersionImages = undefined;
       setup.commentsStore.destroy();
       setup.editor.destroy();
       ydoc.destroy();
@@ -146,15 +184,17 @@
 
   /** Makes the text what an earlier version holds, as one step undo takes back. Comments stay as they are. */
   async function restoreVersion(update: Uint8Array): Promise<void> {
-    if (!editor) throw new Error('The document is not open');
+    if (!editor || !tiptapModule) throw new Error('The document is not open');
     const { restoreVersion: restore } = await import('../../lib/yjs/versionHistory');
-    const undo = textUndoManager(editor);
+    const undo = tiptapModule.textUndoManager(editor);
     undo?.stopCapturing();
-    restore(drive.ydoc, update, VERSION_ORIGIN, doc => [doc.getXmlFragment('default')]);
+    restore(drive.ydoc, update, tiptapModule.VERSION_ORIGIN, doc => [doc.getXmlFragment('default')]);
     undo?.stopCapturing();
   }
 
   onDestroy(() => {
+    resolveMountedImages = undefined;
+    resolveVersionImages = undefined;
     drive.destroy();
     commentsStore?.destroy();
     editor?.destroy();
@@ -234,6 +274,8 @@
   {drive}
   {notice}
   {editor}
+  {toolbarComponent}
+  {linkMenuComponent}
   {hasTextSelection}
   {userNpub}
   {commentsState}

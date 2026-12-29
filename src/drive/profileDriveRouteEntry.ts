@@ -33,6 +33,11 @@ export interface DriveEntryWrite {
   preserveModifiedAt?: boolean;
 }
 
+export interface DriveRouteWriteOptions {
+  /** Existing ancestor directories whose `meta.modified_at` should refresh in the same tree pass. */
+  touchDirs?: readonly string[][];
+}
+
 /**
  * Route entry writes through the durable profile-Drive mutation protocol when
  * the current tree is scoped to the active profile UUID, splicing all entries
@@ -45,6 +50,7 @@ export async function setEntriesForDriveRoute(
   items: readonly DriveEntryWrite[],
   route: DriveRoute,
   state: EditableNostrState,
+  options: DriveRouteWriteOptions = {},
 ): Promise<CID> {
   if (items.length === 0) return root;
   const writes: TreeEntryWrite[] = [];
@@ -151,7 +157,7 @@ export async function setEntriesForDriveRoute(
       pendingEntries.set(path.join('\0'), { ...entry, name });
     }
     if (writes.length === 0) return root;
-    return setProfileDriveEntries(tree, root, writes);
+    return setProfileDriveEntries(tree, root, writes, { touchDirs: options.touchDirs });
   }
 
   for (const item of items) {
@@ -164,7 +170,7 @@ export async function setEntriesForDriveRoute(
       },
     });
   }
-  return (await spliceEntriesInTree(tree, root, writes)).root;
+  return (await spliceEntriesInTree(tree, root, writes, { touchDirs: options.touchDirs })).root;
 }
 
 /**

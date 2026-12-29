@@ -11,7 +11,6 @@
  */
 import type { Editor } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
-import { fetchBoundedImageBlob } from '../pictures';
 import { ATTACHMENT_SCHEME } from './imageAttachments';
 
 /** Largest picture a document takes. */
@@ -89,6 +88,7 @@ function nameFor(src: string, type: string): string {
 }
 
 async function fetchPicture(src: string): Promise<File | null> {
+  const { fetchBoundedImageBlob } = await import('../pictures');
   const blob = await fetchBoundedImageBlob(src, MAX_IMAGE_BYTES);
   if (!blob) return null;
   return new File([blob], nameFor(src, blob.type), { type: blob.type });

@@ -37,6 +37,8 @@ export function nostrLiveTransport(nostr: LiveNostrClient): LiveTransport {
 export const LIVE_FIPS_PORT = 39_020;
 /** Larger messages go by the relays alone. */
 const MAX_DATAGRAM = 16_000;
+const utf8Decoder = new TextDecoder();
+const utf8Encoder = new TextEncoder();
 
 interface FipsServiceContext {
   src: string;
@@ -86,7 +88,7 @@ function serve(node: LiveFipsNode | null): void {
   const stop = node.registerService(LIVE_FIPS_PORT, ({ src, payload }) => {
     let event: Event;
     try {
-      event = JSON.parse(new TextDecoder().decode(payload)) as Event;
+      event = JSON.parse(utf8Decoder.decode(payload)) as Event;
     } catch {
       return;
     }
@@ -104,7 +106,7 @@ function serve(node: LiveFipsNode | null): void {
 
 export function fipsLiveTransport(options: {
   /** The device keys that may read the document. */
-  audience: () => ReadonlySet<string>;
+  audience: () => Pick<ReadonlySet<string>, 'has'>;
   ownKey: string;
   runtime?: () => LiveFipsRuntime | null;
 }): LiveTransport {
@@ -128,12 +130,16 @@ export function fipsLiveTransport(options: {
       if (!current || !node) return;
       // The peer network may have started, or started again, since the document opened.
       serve(node);
-      const payload = new TextEncoder().encode(JSON.stringify(event));
-      if (payload.length > MAX_DATAGRAM) return;
       const audience = options.audience();
+      const targets: string[] = [];
       for (const peerId of current.connectedPeerIds()) {
         const key = deviceKeyOf(peerId);
-        if (key === options.ownKey || !audience.has(key)) continue;
+        if (key !== options.ownKey && audience.has(key)) targets.push(peerId);
+      }
+      if (targets.length === 0) return;
+      const payload = utf8Encoder.encode(JSON.stringify(event));
+      if (payload.length > MAX_DATAGRAM) return;
+      for (const peerId of targets) {
         void node.sendDatagram({ dst: peerId, dstPort: LIVE_FIPS_PORT, payload }).catch(() => {});
       }
     },

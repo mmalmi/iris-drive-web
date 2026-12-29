@@ -77,10 +77,15 @@ function folderKey(writer: string, generation: number): string {
   return `${writer}\n${generation}`;
 }
 
-type DocumentUpdateFile = StoredFile & { size: number };
+export type DocumentUpdateFile = StoredFile & { size: number };
 
 /** Every saved update, including legacy files directly under updates/. */
-export async function listDocumentUpdates(tree: Pick<HashTree, 'listDirectory'>, folder: CID, signal?: AbortSignal): Promise<DocumentUpdateFile[]> {
+export async function listDocumentUpdates(
+  tree: Pick<HashTree, 'listDirectory'>,
+  folder: CID,
+  signal?: AbortSignal,
+  folderCache?: Map<string, DocumentUpdateFile[]>,
+): Promise<DocumentUpdateFile[]> {
   const updates = (await tree.listDirectory(folder, signal)).find(entry => entry.name === UPDATES_DIRECTORY && entry.type === LinkType.Dir);
   if (!updates) return [];
   const listed = await tree.listDirectory(updates.cid, signal);
@@ -88,44 +93,67 @@ export async function listDocumentUpdates(tree: Pick<HashTree, 'listDirectory'>,
     if (entry.type !== LinkType.Dir) {
       return [{ cid: entry.cid, size: entry.size, writer: '', generation: 0, base: false, ...describe(entry.name) }];
     }
+    const cacheKey = folderCache ? `${entry.name}\0${toHex(entry.cid.hash)}` : '';
+    if (folderCache) {
+      const cached = folderCache.get(cacheKey);
+      if (cached) return cached;
+    }
     const match = /^(.+)-(\d+)$/.exec(entry.name);
     const writer = match ? match[1] : entry.name;
     const generation = match ? Number(match[2]) : 0;
-    return (await tree.listDirectory(entry.cid, signal))
+    const files = (await tree.listDirectory(entry.cid, signal))
       .filter(file => file.type !== LinkType.Dir)
       .map(file => {
         const base = file.name === BASE_FILE;
         return { cid: file.cid, size: file.size, writer, generation, base, ...(base ? { time: null } : describe(file.name)) };
       });
+    folderCache?.set(cacheKey, files);
+    return files;
   });
   return nested.flat();
 }
 
 /** Every update file of a document folder, with when it was saved. */
-export async function listStoredFiles(tree: Pick<HashTree, 'listDirectory'>, folder: CID): Promise<StoredFile[]> {
-  return placeBases(await listDocumentUpdates(tree, folder));
+export async function listStoredFiles(
+  tree: Pick<HashTree, 'listDirectory'>,
+  folder: CID,
+  folderCache?: Map<string, DocumentUpdateFile[]>,
+): Promise<StoredFile[]> {
+  return placeBases(await listDocumentUpdates(tree, folder, undefined, folderCache));
 }
 
 /** Gives each base the time of the fold that wrote it, as near as its neighbours tell. */
 export function placeBases(files: StoredFile[]): StoredFile[] {
-  const saves = new Map<string, number[]>();
+  const saveBounds = new Map<string, { min: number; max: number }>();
+  const baseFolders = new Set<string>();
   for (const file of files) {
-    if (file.base || file.time === null) continue;
     const key = folderKey(file.writer, file.generation);
-    saves.set(key, [...(saves.get(key) ?? []), file.time]);
+    if (file.base) {
+      baseFolders.add(key);
+      continue;
+    }
+    if (file.time === null) continue;
+    const existing = saveBounds.get(key);
+    if (existing) {
+      if (file.time < existing.min) existing.min = file.time;
+      if (file.time > existing.max) existing.max = file.time;
+    } else {
+      saveBounds.set(key, { min: file.time, max: file.time });
+    }
   }
   const placed = new Map<string, number | null>();
   const timeOf = (writer: string, generation: number): number | null => {
     const key = folderKey(writer, generation);
     if (placed.has(key)) return placed.get(key) ?? null;
-    const own = saves.get(key);
+    const own = saveBounds.get(key);
     let time: number | null = null;
     // The fold was the save just before the first one into the new folder…
-    if (own?.length) time = Math.min(...own) - 1;
+    if (own) time = own.min - 1;
     else if (generation > 0) {
       // …or, with none yet, the one just after the last save into the old folder.
-      const before = saves.get(folderKey(writer, generation - 1));
-      const previous = before?.length ? Math.max(...before) : files.some(file => file.base && file.writer === writer && file.generation === generation - 1) ? timeOf(writer, generation - 1) : null;
+      const prevKey = folderKey(writer, generation - 1);
+      const before = saveBounds.get(prevKey);
+      const previous = before ? before.max : baseFolders.has(prevKey) ? timeOf(writer, generation - 1) : null;
       time = previous === null ? null : previous + 1;
     }
     placed.set(key, time);
@@ -233,6 +261,13 @@ export function restoreVersion(
   }
 }
 
+const daySameYearFormat = new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric' });
+const dayWithYearFormat = new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
+const clockFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+const clockSecondsFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+const momentSameYearFormat = new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const momentWithYearFormat = new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+
 function startOfDay(time: number): number {
   const day = new Date(time);
   day.setHours(0, 0, 0, 0);
@@ -245,21 +280,15 @@ export function versionDay(time: number, now = Date.now()): string {
   if (days === 0) return 'Today';
   if (days === 1) return 'Yesterday';
   const sameYear = new Date(time).getFullYear() === new Date(now).getFullYear();
-  return new Date(time).toLocaleDateString(undefined, { month: 'long', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
+  return (sameYear ? daySameYearFormat : dayWithYearFormat).format(time);
 }
 
 export function versionClock(time: number, seconds = false): string {
-  return new Date(time).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}) });
+  return (seconds ? clockSecondsFormat : clockFormat).format(time);
 }
 
 /** A version's date and time in a few words: "November 14, 3:42 PM". */
 export function versionMoment(time: number, now = Date.now()): string {
   const sameYear = new Date(time).getFullYear() === new Date(now).getFullYear();
-  return new Date(time).toLocaleString(undefined, {
-    month: 'long',
-    day: 'numeric',
-    ...(sameYear ? {} : { year: 'numeric' }),
-    hour: 'numeric',
-    minute: '2-digit',
-  });
+  return (sameYear ? momentSameYearFormat : momentWithYearFormat).format(time);
 }

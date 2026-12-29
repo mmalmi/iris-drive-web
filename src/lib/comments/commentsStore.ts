@@ -130,31 +130,29 @@ export function createCommentsStore(ydoc: Y.Doc): CommentsStore {
       const threadId = generateCommentId();
       const now = Date.now();
 
-      const ythread = new Y.Map<unknown>();
-      ythread.set('id', threadId);
-      ythread.set('quotedText', quotedText);
-      ythread.set('resolved', false);
-      ythread.set('createdAt', now);
-      ythread.set('updatedAt', now);
-
-      // Create the comments array with the first comment
-      const ycommentsList = new Y.Array<Y.Map<unknown>>();
-      const firstComment = new Y.Map<unknown>();
-      firstComment.set('id', generateCommentId());
-      firstComment.set('content', content);
-      firstComment.set('authorNpub', authorNpub);
-      firstComment.set('createdAt', now);
-      ycommentsList.push([firstComment]);
-
-      ythread.set('comments', ycommentsList);
-
-      // Add to the comments map
-      ycomments.set(threadId, ythread);
-
-      // Set as active and open panel
+      // Set active/open before the single transaction so observeDeep delivers
+      // the complete state in one notification with one Yjs update.
       activeThreadId = threadId;
       panelOpen = true;
-      notify();
+      ydoc.transact(() => {
+        const ythread = new Y.Map<unknown>();
+        ythread.set('id', threadId);
+        ythread.set('quotedText', quotedText);
+        ythread.set('resolved', false);
+        ythread.set('createdAt', now);
+        ythread.set('updatedAt', now);
+
+        const ycommentsList = new Y.Array<Y.Map<unknown>>();
+        const firstComment = new Y.Map<unknown>();
+        firstComment.set('id', generateCommentId());
+        firstComment.set('content', content);
+        firstComment.set('authorNpub', authorNpub);
+        firstComment.set('createdAt', now);
+        ycommentsList.push([firstComment]);
+
+        ythread.set('comments', ycommentsList);
+        ycomments.set(threadId, ythread);
+      });
 
       return threadId;
     },
@@ -167,36 +165,47 @@ export function createCommentsStore(ydoc: Y.Doc): CommentsStore {
       if (!ycommentsList) return;
 
       const now = Date.now();
-      const reply = new Y.Map<unknown>();
-      reply.set('id', generateCommentId());
-      reply.set('content', content);
-      reply.set('authorNpub', authorNpub);
-      reply.set('createdAt', now);
+      ydoc.transact(() => {
+        const reply = new Y.Map<unknown>();
+        reply.set('id', generateCommentId());
+        reply.set('content', content);
+        reply.set('authorNpub', authorNpub);
+        reply.set('createdAt', now);
 
-      ycommentsList.push([reply]);
-      ythread.set('updatedAt', now);
+        ycommentsList.push([reply]);
+        ythread.set('updatedAt', now);
+      });
     },
 
     resolveThread(threadId: string) {
       const ythread = ycomments.get(threadId);
       if (!ythread || !(ythread instanceof Y.Map)) return;
 
-      ythread.set('resolved', true);
-      ythread.set('updatedAt', Date.now());
+      ydoc.transact(() => {
+        ythread.set('resolved', true);
+        ythread.set('updatedAt', Date.now());
+      });
     },
 
     unresolveThread(threadId: string) {
       const ythread = ycomments.get(threadId);
       if (!ythread || !(ythread instanceof Y.Map)) return;
 
-      ythread.set('resolved', false);
-      ythread.set('updatedAt', Date.now());
+      ydoc.transact(() => {
+        ythread.set('resolved', false);
+        ythread.set('updatedAt', Date.now());
+      });
     },
 
     deleteThread(threadId: string) {
-      ycomments.delete(threadId);
-      if (activeThreadId === threadId) {
-        activeThreadId = null;
+      const existed = ycomments.has(threadId);
+      const clearedActive = activeThreadId === threadId;
+      if (clearedActive) activeThreadId = null;
+      if (existed) {
+        ydoc.transact(() => {
+          ycomments.delete(threadId);
+        });
+      } else if (clearedActive) {
         notify();
       }
     },
@@ -219,14 +228,15 @@ export function createCommentsStore(ydoc: Y.Doc): CommentsStore {
       if (indexToRemove !== -1) {
         // If it's the only comment, delete the whole thread
         if (ycommentsList.length === 1) {
-          ycomments.delete(threadId);
-          if (activeThreadId === threadId) {
-            activeThreadId = null;
-            notify();
-          }
+          if (activeThreadId === threadId) activeThreadId = null;
+          ydoc.transact(() => {
+            ycomments.delete(threadId);
+          });
         } else {
-          ycommentsList.delete(indexToRemove, 1);
-          ythread.set('updatedAt', Date.now());
+          ydoc.transact(() => {
+            ycommentsList.delete(indexToRemove, 1);
+            ythread.set('updatedAt', Date.now());
+          });
         }
       }
     },

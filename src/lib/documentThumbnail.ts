@@ -9,7 +9,33 @@ import { richTextToPlain } from './slides/richTextData';
 const WIDTH = 480;
 const HEIGHT = 288;
 const MAX_UPDATE_BYTES = 2 * 1024 * 1024;
+const READ_CONCURRENCY = 8;
 type Context = CanvasRenderingContext2D;
+
+async function readBoundedUpdates(
+  tree: ReturnType<typeof getTree>,
+  files: ReadonlyArray<{ cid: CID }>,
+  signal: AbortSignal,
+): Promise<Uint8Array[]> {
+  const updates = new Array<Uint8Array>(files.length);
+  let next = 0;
+  let totalBytes = 0;
+  await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, files.length) }, async () => {
+    while (next < files.length) {
+      signal.throwIfAborted();
+      const index = next;
+      next += 1;
+      const remaining = MAX_UPDATE_BYTES - totalBytes;
+      if (remaining <= 0) throw new Error('Document update unavailable');
+      const update = await tree.readFile(files[index]!.cid, { maxBytes: remaining });
+      if (!update) throw new Error('Document update unavailable');
+      totalBytes += update.length;
+      if (totalBytes > MAX_UPDATE_BYTES) throw new Error('Document update unavailable');
+      updates[index] = update;
+    }
+  }));
+  return updates;
+}
 
 export async function documentThumbnail(cid: CID, kind: DocumentKind, signal: AbortSignal): Promise<Blob> {
   const tree = getTree();
@@ -19,15 +45,11 @@ export async function documentThumbnail(cid: CID, kind: DocumentKind, signal: Ab
   }
   const doc = new Y.Doc();
   try {
-    let remaining = MAX_UPDATE_BYTES;
-    for (const file of files) {
-      signal.throwIfAborted();
-      const update = await tree.readFile(file.cid, { maxBytes: remaining });
-      if (!update || update.length > remaining) throw new Error('Document update unavailable');
-      remaining -= update.length;
-      Y.applyUpdate(doc, update);
-    }
+    const updates = await readBoundedUpdates(tree, files, signal);
     signal.throwIfAborted();
+    if (updates.length > 0) {
+      Y.applyUpdate(doc, updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates));
+    }
     if (kind === 'slides') return await firstSlide(doc, cid, signal);
     const canvas = document.createElement('canvas');
     canvas.width = WIDTH;

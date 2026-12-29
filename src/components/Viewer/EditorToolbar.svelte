@@ -1,8 +1,9 @@
 <script lang="ts">
   /** Formatting controls for the document editor. */
   import type { Editor } from '@tiptap/core';
-  import PopupMenu, { type MenuItem } from '../Sheets/PopupMenu.svelte';
-  import ColorMenu from '../Sheets/ColorMenu.svelte';
+  import type { Transaction } from '@tiptap/pm/state';
+  import { yUndoPluginKey } from '@tiptap/y-tiptap';
+  import type { MenuItem } from '../Sheets/PopupMenu.svelte';
 
   interface Props {
     editor: Editor;
@@ -28,44 +29,184 @@
     onLink,
   }: Props = $props();
 
-  // The editor is not reactive; count its changes so the buttons follow the cursor.
-  let changes = $state(0);
+  type Alignment = 'left' | 'center' | 'right' | 'justify';
+  const ALIGNMENTS: Array<{ value: Alignment; label: string; icon: string }> = [
+    { value: 'left', label: 'Left', icon: 'i-lucide-align-left' },
+    { value: 'center', label: 'Centre', icon: 'i-lucide-align-center' },
+    { value: 'right', label: 'Right', icon: 'i-lucide-align-right' },
+    { value: 'justify', label: 'Justify', icon: 'i-lucide-align-justify' },
+  ];
+
+  // Snapshot formatting state in one pass per relevant transaction so typing
+  // normal text does not run ~30 ProseMirror scans or trigger toolbar redraws.
+  let blockStyle = $state('p');
+  let canUndo = $state(false);
+  let canRedo = $state(false);
+  let bold = $state(false);
+  let italic = $state(false);
+  let underline = $state(false);
+  let strike = $state(false);
+  let code = $state(false);
+  let link = $state(false);
+  let bulletList = $state(false);
+  let orderedList = $state(false);
+  let blockquote = $state(false);
+  let codeBlock = $state(false);
+  let table = $state(false);
+  let alignment = $state<Alignment>('left');
+  let textColor = $state<string | undefined>(undefined);
+  let highlight = $state<string | undefined>(undefined);
+
+  function readUndoState(current: Editor): { undo: boolean; redo: boolean } {
+    const undoState = yUndoPluginKey.getState(current.state) as { undoManager?: { undoStack: unknown[]; redoStack: unknown[] } } | undefined;
+    if (undoState?.undoManager) {
+      return {
+        undo: undoState.undoManager.undoStack.length > 0,
+        redo: undoState.undoManager.redoStack.length > 0,
+      };
+    }
+    return { undo: current.can().undo(), redo: current.can().redo() };
+  }
+
+  function syncToolbar(current: Editor): void {
+    if (current.isDestroyed) return;
+    const state = current.state;
+    const { selection } = state;
+    const history = readUndoState(current);
+    canUndo = history.undo;
+    canRedo = history.redo;
+
+    if (selection.empty) {
+      const activeMarks = state.storedMarks || selection.$from.marks();
+      let nextBold = false;
+      let nextItalic = false;
+      let nextUnderline = false;
+      let nextStrike = false;
+      let nextCode = false;
+      let nextLink = false;
+      for (const mark of activeMarks) {
+        switch (mark.type.name) {
+          case 'bold': nextBold = true; break;
+          case 'italic': nextItalic = true; break;
+          case 'underline': nextUnderline = true; break;
+          case 'strike': nextStrike = true; break;
+          case 'code': nextCode = true; break;
+          case 'link': nextLink = true; break;
+        }
+      }
+      bold = nextBold;
+      italic = nextItalic;
+      underline = nextUnderline;
+      strike = nextStrike;
+      code = nextCode;
+      link = nextLink;
+
+      // Match Tiptap's getMarkAttributes: check storedMarks first, then $head.marks().
+      let nextTextColor: string | undefined;
+      let nextHighlight: string | undefined;
+      const readColorMarks = (marks: readonly { type: { name: string }; attrs: Record<string, unknown> }[]) => {
+        for (const mark of marks) {
+          if (nextTextColor === undefined && mark.type.name === 'textStyle') {
+            nextTextColor = (mark.attrs.color as string | undefined) || '';
+          } else if (nextHighlight === undefined && mark.type.name === 'highlight') {
+            nextHighlight = (mark.attrs.color as string | undefined) || '';
+          }
+        }
+      };
+      if (state.storedMarks) readColorMarks(state.storedMarks);
+      if (nextTextColor === undefined || nextHighlight === undefined) readColorMarks(selection.$head.marks());
+      textColor = nextTextColor || undefined;
+      highlight = nextHighlight || undefined;
+
+      let nextBlockStyle = 'p';
+      let nextAlignment: Alignment = 'left';
+      let nextBulletList = false;
+      let nextOrderedList = false;
+      let nextBlockquote = false;
+      let nextCodeBlock = false;
+      let nextTable = false;
+      const fromPos = selection.$from;
+      for (let depth = fromPos.depth; depth > 0; depth -= 1) {
+        const node = fromPos.node(depth);
+        switch (node.type.name) {
+          case 'heading': {
+            const level = node.attrs.level;
+            if (nextBlockStyle === 'p' && (level === 1 || level === 2 || level === 3)) nextBlockStyle = `h${level}`;
+            const align = node.attrs.textAlign;
+            if (nextAlignment === 'left' && (align === 'center' || align === 'right' || align === 'justify')) nextAlignment = align;
+            break;
+          }
+          case 'paragraph': {
+            const align = node.attrs.textAlign;
+            if (nextAlignment === 'left' && (align === 'center' || align === 'right' || align === 'justify')) nextAlignment = align;
+            break;
+          }
+          case 'bulletList': nextBulletList = true; break;
+          case 'orderedList': nextOrderedList = true; break;
+          case 'blockquote': nextBlockquote = true; break;
+          case 'codeBlock': nextCodeBlock = true; break;
+          case 'table': nextTable = true; break;
+        }
+      }
+      blockStyle = nextBlockStyle;
+      alignment = nextAlignment;
+      bulletList = nextBulletList;
+      orderedList = nextOrderedList;
+      blockquote = nextBlockquote;
+      codeBlock = nextCodeBlock;
+      table = nextTable;
+      return;
+    }
+
+    // Non-empty range selection: compute each state once.
+    bold = current.isActive('bold');
+    italic = current.isActive('italic');
+    underline = current.isActive('underline');
+    strike = current.isActive('strike');
+    code = current.isActive('code');
+    link = current.isActive('link');
+    bulletList = current.isActive('bulletList');
+    orderedList = current.isActive('orderedList');
+    blockquote = current.isActive('blockquote');
+    codeBlock = current.isActive('codeBlock');
+    table = current.isActive('table');
+    let nextBlockStyle = 'p';
+    for (const level of [1, 2, 3]) {
+      if (current.isActive('heading', { level })) {
+        nextBlockStyle = `h${level}`;
+        break;
+      }
+    }
+    blockStyle = nextBlockStyle;
+    alignment = ALIGNMENTS.find(item => item.value !== 'left' && current.isActive({ textAlign: item.value }))?.value ?? 'left';
+    textColor = (current.getAttributes('textStyle').color as string | undefined) || undefined;
+    highlight = (current.getAttributes('highlight').color as string | undefined) || undefined;
+  }
+
   $effect(() => {
     const current = editor;
     let listening = true;
+    let scheduled = false;
+    syncToolbar(current);
     // A transaction can arrive while the page is being redrawn or taken down
-    // (the editor loses focus as it is removed), so the count changes after it.
-    const bump = () => {
+    // (the editor loses focus as it is removed), so state refreshes after it.
+    const onTransaction = ({ transaction }: { transaction: Transaction }) => {
+      if (!transaction.docChanged && !transaction.selectionSet && !transaction.storedMarksSet) {
+        const history = readUndoState(current);
+        if (history.undo === canUndo && history.redo === canRedo) return;
+      }
+      if (scheduled) return;
+      scheduled = true;
       queueMicrotask(() => {
-        if (listening) changes += 1;
+        scheduled = false;
+        if (listening) syncToolbar(current);
       });
     };
-    current.on('transaction', bump);
+    current.on('transaction', onTransaction);
     return () => {
       listening = false;
-      current.off('transaction', bump);
+      current.off('transaction', onTransaction);
     };
-  });
-
-  function active(name: string, attributes?: Record<string, unknown>): boolean {
-    void changes;
-    return editor.isActive(name, attributes);
-  }
-
-  let blockStyle = $derived.by(() => {
-    void changes;
-    for (const level of [1, 2, 3]) {
-      if (editor.isActive('heading', { level })) return `h${level}`;
-    }
-    return 'p';
-  });
-  let canUndo = $derived.by(() => {
-    void changes;
-    return editor.can().undo();
-  });
-  let canRedo = $derived.by(() => {
-    void changes;
-    return editor.can().redo();
   });
 
   const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
@@ -87,7 +228,7 @@
   ];
 
   function onTable(event: MouseEvent): void {
-    if (!editor.isActive('table')) {
+    if (!table) {
       editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: false }).run();
       return;
     }
@@ -100,26 +241,7 @@
     editor.view.focus();
   }
 
-  type Alignment = 'left' | 'center' | 'right' | 'justify';
-  const ALIGNMENTS: Array<{ value: Alignment; label: string; icon: string }> = [
-    { value: 'left', label: 'Left', icon: 'i-lucide-align-left' },
-    { value: 'center', label: 'Centre', icon: 'i-lucide-align-center' },
-    { value: 'right', label: 'Right', icon: 'i-lucide-align-right' },
-    { value: 'justify', label: 'Justify', icon: 'i-lucide-align-justify' },
-  ];
-
-  let alignment = $derived.by((): Alignment => {
-    void changes;
-    return ALIGNMENTS.find(item => item.value !== 'left' && editor.isActive({ textAlign: item.value }))?.value ?? 'left';
-  });
-  let textColor = $derived.by(() => {
-    void changes;
-    return (editor.getAttributes('textStyle').color as string | undefined) || undefined;
-  });
-  let highlight = $derived.by(() => {
-    void changes;
-    return (editor.getAttributes('highlight').color as string | undefined) || undefined;
-  });
+  let alignmentIcon = $derived(ALIGNMENTS.find(item => item.value === alignment)?.icon ?? 'i-lucide-align-left');
 
   function alignmentItems(): MenuItem[] {
     return ALIGNMENTS.map(item => ({
@@ -206,16 +328,16 @@
 
   <span class="divider"></span>
 
-  <button onclick={() => editor.chain().focus().toggleBold().run()} class="tool" class:on={active('bold')} title="Bold" aria-label="Bold" aria-pressed={active('bold')}>
+  <button onclick={() => editor.chain().focus().toggleBold().run()} class="tool" class:on={bold} title="Bold" aria-label="Bold" aria-pressed={bold}>
     <span class="i-lucide-bold"></span>
   </button>
-  <button onclick={() => editor.chain().focus().toggleItalic().run()} class="tool" class:on={active('italic')} title="Italic" aria-label="Italic" aria-pressed={active('italic')}>
+  <button onclick={() => editor.chain().focus().toggleItalic().run()} class="tool" class:on={italic} title="Italic" aria-label="Italic" aria-pressed={italic}>
     <span class="i-lucide-italic"></span>
   </button>
-  <button onclick={() => editor.chain().focus().toggleUnderline().run()} class="tool" class:on={active('underline')} title="Underline" aria-label="Underline" aria-pressed={active('underline')}>
+  <button onclick={() => editor.chain().focus().toggleUnderline().run()} class="tool" class:on={underline} title="Underline" aria-label="Underline" aria-pressed={underline}>
     <span class="i-lucide-underline"></span>
   </button>
-  <button onclick={() => editor.chain().focus().toggleStrike().run()} class="tool" class:on={active('strike')} title="Strikethrough" aria-label="Strikethrough" aria-pressed={active('strike')}>
+  <button onclick={() => editor.chain().focus().toggleStrike().run()} class="tool" class:on={strike} title="Strikethrough" aria-label="Strikethrough" aria-pressed={strike}>
     <span class="i-lucide-strikethrough"></span>
   </button>
   <button onclick={event => { palette = palette?.kind === 'text' ? null : { ...below(event), kind: 'text' }; }} class="tool color wide-only" title="Text colour" aria-label="Text colour">
@@ -226,37 +348,37 @@
     <span class="i-lucide-highlighter"></span>
     <span class="chip" class:empty={!highlight} style:background-color={highlight || 'transparent'}></span>
   </button>
-  <button onclick={() => editor.chain().focus().toggleCode().run()} class="tool" class:on={active('code')} title="Code" aria-label="Code" aria-pressed={active('code')}>
+  <button onclick={() => editor.chain().focus().toggleCode().run()} class="tool" class:on={code} title="Code" aria-label="Code" aria-pressed={code}>
     <span class="i-lucide-code"></span>
   </button>
-  <button onclick={onLink} class="tool" class:on={active('link')} title="Link ({MOD}K)" aria-label="Link" aria-pressed={active('link')}>
+  <button onclick={onLink} class="tool" class:on={link} title="Link ({MOD}K)" aria-label="Link" aria-pressed={link}>
     <span class="i-lucide-link"></span>
   </button>
 
   <span class="divider"></span>
 
   <button onclick={event => { menu = { ...below(event), items: alignmentItems() }; }} class="tool wide-only" title="Alignment" aria-label="Alignment" aria-haspopup="menu">
-    <span class={ALIGNMENTS.find(item => item.value === alignment)?.icon}></span>
+    <span class={alignmentIcon}></span>
   </button>
   <button onclick={openMoreFormatting} class="tool narrow-only" title="More formatting" aria-label="More formatting" aria-haspopup="menu">
     <span class="i-lucide-ellipsis"></span>
   </button>
-  <button onclick={() => editor.chain().focus().toggleBulletList().run()} class="tool" class:on={active('bulletList')} title="Bulleted list" aria-label="Bulleted list" aria-pressed={active('bulletList')}>
+  <button onclick={() => editor.chain().focus().toggleBulletList().run()} class="tool" class:on={bulletList} title="Bulleted list" aria-label="Bulleted list" aria-pressed={bulletList}>
     <span class="i-lucide-list"></span>
   </button>
-  <button onclick={() => editor.chain().focus().toggleOrderedList().run()} class="tool" class:on={active('orderedList')} title="Numbered list" aria-label="Numbered list" aria-pressed={active('orderedList')}>
+  <button onclick={() => editor.chain().focus().toggleOrderedList().run()} class="tool" class:on={orderedList} title="Numbered list" aria-label="Numbered list" aria-pressed={orderedList}>
     <span class="i-lucide-list-ordered"></span>
   </button>
-  <button onclick={() => editor.chain().focus().toggleBlockquote().run()} class="tool" class:on={active('blockquote')} title="Quote" aria-label="Quote" aria-pressed={active('blockquote')}>
+  <button onclick={() => editor.chain().focus().toggleBlockquote().run()} class="tool" class:on={blockquote} title="Quote" aria-label="Quote" aria-pressed={blockquote}>
     <span class="i-lucide-quote"></span>
   </button>
-  <button onclick={() => editor.chain().focus().toggleCodeBlock().run()} class="tool" class:on={active('codeBlock')} title="Code block" aria-label="Code block" aria-pressed={active('codeBlock')}>
+  <button onclick={() => editor.chain().focus().toggleCodeBlock().run()} class="tool" class:on={codeBlock} title="Code block" aria-label="Code block" aria-pressed={codeBlock}>
     <span class="i-lucide-square-code"></span>
   </button>
   <button onclick={onImageUpload} class="tool" title="Add image" aria-label="Add image">
     <span class="i-lucide-image"></span>
   </button>
-  <button onclick={onTable} class="tool" class:on={active('table')} title="Table" aria-label="Table" aria-haspopup={active('table') ? 'menu' : undefined}>
+  <button onclick={onTable} class="tool" class:on={table} title="Table" aria-label="Table" aria-haspopup={table ? 'menu' : undefined}>
     <span class="i-lucide-table"></span>
   </button>
 
@@ -289,18 +411,22 @@
 </div>
 
 {#if menu}
-  <PopupMenu x={menu.x} y={menu.y} items={menu.items} onclose={closeMenu} />
+  {#await import('../Sheets/PopupMenu.svelte') then { default: PopupMenu }}
+    <PopupMenu x={menu.x} y={menu.y} items={menu.items} onclose={closeMenu} />
+  {/await}
 {/if}
 
 {#if palette}
-  <ColorMenu
-    x={palette.x}
-    y={palette.y}
-    value={palette.kind === 'text' ? textColor : highlight}
-    noneLabel={palette.kind === 'text' ? 'Default' : 'None'}
-    onpick={pickColor}
-    onclose={closePalette}
-  />
+  {#await import('../Sheets/ColorMenu.svelte') then { default: ColorMenu }}
+    <ColorMenu
+      x={palette.x}
+      y={palette.y}
+      value={palette.kind === 'text' ? textColor : highlight}
+      noneLabel={palette.kind === 'text' ? 'Default' : 'None'}
+      onpick={pickColor}
+      onclose={closePalette}
+    />
+  {/await}
 {/if}
 
 <style>

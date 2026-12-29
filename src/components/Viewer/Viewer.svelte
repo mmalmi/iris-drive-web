@@ -139,6 +139,13 @@
   let documentFolder = $derived(routeDocumentFolderName(route));
   let documentFolderKind = $derived(documentKind(documentFolder));
 
+  // Start fetching the rich-text editor in parallel with YjsDocumentEditor so
+  // the shell mounts and starts loading the document without a second hop.
+  function loadDocumentEditor() {
+    void import('../../lib/yjs/tiptapEditor');
+    return import('./YjsDocumentEditor.svelte');
+  }
+
   let yjsViewKey = $derived.by(() => {
     if (!route.npub || !route.treeName) return '';
     const pathKey = route.path.join('/');
@@ -312,7 +319,7 @@
         <FormDocument dirName={documentFolder} />
       {/await}
     {:else}
-      {#await import('./YjsDocumentEditor.svelte') then { default: YjsDocumentEditor }}
+      {#await loadDocumentEditor() then { default: YjsDocumentEditor }}
         <YjsDocumentEditor dirName={documentFolder} />
       {:catch}
         <div class="flex-1 flex-center flex-col gap-3 text-text-2" role="status">

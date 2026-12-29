@@ -28,7 +28,7 @@ import { buildRouteUrl, deleteCurrentFolder, renameCurrentFolder } from '../../a
 import { navigate } from '../../utils/navigate';
 import { moveRecents } from '../../stores/recents';
 import { profileDriveProjection } from '../../drive/profileDriveProjection';
-import { markFolderChanged, removeOwnDirectoryForDriveRoute, setEntryForDriveRoute } from '../../drive/profileDriveRouteEntry';
+import { markFolderChanged, removeOwnDirectoryForDriveRoute, setEntriesForDriveRoute, setEntryForDriveRoute } from '../../drive/profileDriveRouteEntry';
 import { DOCUMENT_KINDS, documentFolderName, documentKind, documentTitle, snapshotLinkQuery, type DocumentKindInfo } from '../documentNames';
 import { freeName } from '../driveClipboard';
 import { getCidFileUrl } from '../mediaUrl';
@@ -36,7 +36,6 @@ import { DocumentSession, LIVE_ORIGIN, STORED_ORIGIN, UPDATES_DIRECTORY, changeF
 import { withDriveRootLock } from '../driveRootTabs';
 import { inTurn } from '../driveWrites';
 import { ATTACHMENTS_DIRECTORY, generateImageFilename } from './imageAttachments';
-import { findMovedDocument } from './movedDocument';
 import { documentWriteScope } from './routeScope';
 import { connectDocumentTabs } from './tabSync';
 import { LivePresence, presenceColor, type PresenceUser } from './presence.svelte';
@@ -223,6 +222,8 @@ export class DriveDocument {
    * it and removes it.
    */
   #leftover: string[] | null = null;
+  #attachmentsCid: CID | null = null;
+  readonly #objectUrls: string[] = [];
 
   constructor(dirName: string, options: DriveDocumentOptions = {}) {
     this.dirName = dirName;
@@ -387,6 +388,7 @@ export class DriveDocument {
     this.#unsubscribeRoot?.();
     this.#unsubscribeConnectivity?.();
     this.#disconnectTabs?.();
+    for (const url of this.#objectUrls.splice(0)) URL.revokeObjectURL(url);
     // The last save may still be reading the document.
     const session = this.#session;
     void this.#loadQueue.then(() => session?.save()).catch(() => {}).finally(() => {
@@ -401,7 +403,7 @@ export class DriveDocument {
    * before it was followed elsewhere, if any: what was left there is stored
    * by that same save, so it is never removed before.
    */
-  async commit(change: DocumentChange, ownEdits = false, allowed: () => boolean = () => true): Promise<void> {
+  async commit(change: DocumentChange, ownEdits = false, allowed: () => boolean = () => true): Promise<CID[]> {
     const opened = this.#opened;
     if (!opened || !this.#canWriteOpened()) throw new Error('This document cannot be edited here');
     const { treeName, path: documentPath } = opened;
@@ -419,30 +421,38 @@ export class DriveDocument {
       // Saving into a folder that is gone would bring it back holding only
       // these files: the document was renamed, moved or deleted elsewhere.
       if ((await tree.resolvePath(root, documentPath))?.type !== LinkType.Dir) throw new DocumentMovedError();
-      for (const file of files) {
-        root = await setEntryForDriveRoute(
+      const state = nostrStore.getState();
+      if (files.length > 0) {
+        root = await setEntriesForDriveRoute(
           tree,
           root,
-          [...documentPath, ...file.path.slice(0, -1)],
-          file.path[file.path.length - 1],
-          { cid: file.cid, size: file.size, type: LinkType.Blob },
+          files.map(file => ({
+            parentPath: [...documentPath, ...file.path.slice(0, -1)],
+            name: file.path[file.path.length - 1]!,
+            entry: { cid: file.cid, size: file.size, type: LinkType.Blob },
+          })),
           target,
-          nostrStore.getState(),
+          state,
+          { touchDirs: [documentPath] },
         );
       }
       for (const directory of change.removeDirectories) {
         root = await removeOwnDirectoryForDriveRoute(
-          tree, root, [...documentPath, ...directory], target, nostrStore.getState(),
+          tree, root, [...documentPath, ...directory], target, state,
         );
       }
       leftover = ownEdits ? this.#leftover : null;
       if (leftover) root = await this.#foldInLeftover(root, leftover, documentPath);
-      // The document itself changed, for the folder's Last modified.
-      const changed = await markFolderChanged(tree, root, documentPath);
+      // When writes already refreshed `documentPath`'s modified_at in the same tree
+      // pass and no subsequent directory removals rewrote it, skip the second pass.
+      const changed = (files.length === 0 || change.removeDirectories.length > 0 || leftover)
+        ? await markFolderChanged(tree, root, documentPath)
+        : root;
       if (!allowed()) throw new Error('Edit access changed');
       return changed;
     }, allowed);
     if (leftover && this.#leftover === leftover) this.#leftover = null;
+    return files.map(file => file.cid);
   }
 
   /**
@@ -456,24 +466,23 @@ export class DriveDocument {
     const tree = getTree();
     if (!opened || (await tree.resolvePath(root, leftover))?.type !== LinkType.Dir) return root;
     const target = { npub: opened.npub, treeName: opened.treeName };
+    const state = nostrStore.getState();
     const pictures = await tree.resolvePath(root, [...leftover, ATTACHMENTS_DIRECTORY]);
     if (pictures?.type === LinkType.Dir) {
       const here = await tree.resolvePath(root, [...documentPath, ATTACHMENTS_DIRECTORY]);
       const have = new Set(here?.type === LinkType.Dir ? (await tree.listDirectory(here.cid)).map(entry => entry.name) : []);
-      for (const entry of await tree.listDirectory(pictures.cid)) {
-        if (entry.type === LinkType.Dir || have.has(entry.name)) continue;
-        root = await setEntryForDriveRoute(
-          tree,
-          root,
-          [...documentPath, ATTACHMENTS_DIRECTORY],
-          entry.name,
-          { cid: entry.cid, size: entry.size, type: entry.type, meta: entry.meta },
-          target,
-          nostrStore.getState(),
-        );
+      const missingPictures = (await tree.listDirectory(pictures.cid))
+        .filter(entry => entry.type !== LinkType.Dir && !have.has(entry.name))
+        .map(entry => ({
+          parentPath: [...documentPath, ATTACHMENTS_DIRECTORY],
+          name: entry.name,
+          entry: { cid: entry.cid, size: entry.size, type: entry.type, meta: entry.meta },
+        }));
+      if (missingPictures.length > 0) {
+        root = await setEntriesForDriveRoute(tree, root, missingPictures, target, state);
       }
     }
-    return removeOwnDirectoryForDriveRoute(tree, root, leftover, target, nostrStore.getState());
+    return removeOwnDirectoryForDriveRoute(tree, root, leftover, target, state);
   }
 
   /**
@@ -579,7 +588,9 @@ export class DriveDocument {
       blobForUrl = new Blob([data], { type: 'image/svg+xml' });
     }
     await this.commit({ writes: [{ path: [ATTACHMENTS_DIRECTORY, filename], data }], removeDirectories: [] });
-    this.attachmentUrls.set(filename, URL.createObjectURL(blobForUrl));
+    const objectUrl = URL.createObjectURL(blobForUrl);
+    this.#objectUrls.push(objectUrl);
+    this.attachmentUrls.set(filename, objectUrl);
     return filename;
   }
 
@@ -732,15 +743,20 @@ export class DriveDocument {
       try {
         const folder = root ? await getTree().resolvePath(root, path, signal) : null;
         if (folder?.type === LinkType.Dir) {
-          const list: TreeEntry[] = await getTree().listDirectory(folder.cid, signal);
-          await session.load(list, signal);
-          void this.#rememberAttachments(list, signal).then(() => {
-            if (!this.#destroyed) return this.#options.onStored?.(list);
-          }).catch(error => {
-            if (!signal.aborted) console.warn('[Document] Could not load attachments:', error);
-          });
-          if (!sameCid(this.folder, folder.cid)) this.folder = folder.cid;
-          found = true;
+          if (this.#loaded && sameCid(this.folder, folder.cid)) {
+            found = true;
+          } else {
+            const firstLoad = !this.#loaded;
+            const list: TreeEntry[] = await getTree().listDirectory(folder.cid, signal);
+            await session.load(list, signal);
+            void this.#rememberAttachments(list, signal).then((attachmentsChanged) => {
+              if (!this.#destroyed && (firstLoad || attachmentsChanged)) return this.#options.onStored?.(list);
+            }).catch(error => {
+              if (!signal.aborted) console.warn('[Document] Could not load attachments:', error);
+            });
+            if (!sameCid(this.folder, folder.cid)) this.folder = folder.cid;
+            found = true;
+          }
         } else {
           absent = !!root;
         }
@@ -810,6 +826,7 @@ export class DriveDocument {
       this.#setGone(false);
       return;
     }
+    const { findMovedDocument } = await import('./movedDocument');
     const to = await findMovedDocument({
       tree: getTree(),
       root,
@@ -848,6 +865,7 @@ export class DriveDocument {
     const drive = this.#drive;
     this.#deletedSeen = drive ? profileDriveProjection.deletedAt(drive.scope, drive.treeName, to) : null;
     const lacking = await session.moveTo(entries);
+    this.#attachmentsCid = null;
     await this.#rememberAttachments(entries);
     this.folder = folder.cid;
     this.#setGone(false);
@@ -894,14 +912,22 @@ export class DriveDocument {
   }
 
   /** Attachments are addressed by content, so the same link works in a Drive and in a snapshot. */
-  async #rememberAttachments(list: TreeEntry[], signal?: AbortSignal): Promise<void> {
+  async #rememberAttachments(list: TreeEntry[], signal?: AbortSignal): Promise<boolean> {
     const folder = list.find(entry => entry.name === ATTACHMENTS_DIRECTORY && entry.type === LinkType.Dir);
-    if (!folder) return;
+    if (!folder) {
+      this.#attachmentsCid = null;
+      return false;
+    }
+    if (sameCid(this.#attachmentsCid, folder.cid)) return false;
+    let added = false;
     for (const entry of await getTree().listDirectory(folder.cid, signal)) {
       if (entry.type !== LinkType.Dir && !this.attachmentUrls.has(entry.name)) {
         this.attachmentUrls.set(entry.name, getCidFileUrl(entry.cid, entry.name));
+        added = true;
       }
     }
+    this.#attachmentsCid = folder.cid;
+    return added;
   }
 
   #scheduleSave(): void {

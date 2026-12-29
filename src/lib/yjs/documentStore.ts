@@ -45,8 +45,8 @@ export interface DocumentSessionOptions {
   tree: Pick<HashTree, 'listDirectory' | 'readFile'>;
   /** Stable id of this device. It names the folders only this device writes. */
   writerId: string;
-  /** Stores a change in the Drive as one update, or rejects having stored nothing. */
-  commit: (change: DocumentChange) => Promise<void>;
+  /** Stores a change in the Drive as one update (optionally returning the written file CIDs), or rejects having stored nothing. */
+  commit: (change: DocumentChange) => Promise<void | readonly CID[]>;
   /** Saved batches kept in one folder before they are folded into a fresh base. */
   maxChanges?: number;
   /** How long other writers must have been quiet before old folders are removed. */
@@ -111,7 +111,7 @@ export class DocumentSession {
   private readonly ydoc: Y.Doc;
   private readonly tree: Pick<HashTree, 'listDirectory' | 'readFile'>;
   private readonly writerId: string;
-  private readonly commit: (change: DocumentChange) => Promise<void>;
+  private readonly commit: (change: DocumentChange) => Promise<void | readonly CID[]>;
   private readonly maxChanges: number;
   private readonly quietMs: number;
   private readonly now: () => number;
@@ -119,6 +119,8 @@ export class DocumentSession {
   private readonly seen = new Set<string>();
   /** Folder listings already walked, by folder hash. */
   private readonly walked = new Set<string>();
+  /** Non-base file counts of this writer's already-walked folders, by folder hash. */
+  private readonly ownFolderCounts = new Map<string, number>();
   private readonly storedClocks = new Map<number, number>();
   /** The highest clock of each writer that storage is known to hold. */
   private readonly storedTo = new Map<number, number>();
@@ -203,6 +205,8 @@ export class DocumentSession {
     const updates = documentEntries.find(entry => entry.name === UPDATES_DIRECTORY && !isFile(entry));
     if (!updates || this.walked.has(cidKey(updates.cid))) return 0;
     const completed = [cidKey(updates.cid)];
+    const completedOwnCounts: Array<[string, number]> = [];
+    const foldersToList: Array<{ cid: CID; key: string; generation: number | null }> = [];
     for (const folder of await this.tree.listDirectory(updates.cid, signal)) {
       if (isFile(folder)) {
         files.push({ cid: folder.cid, own: false });
@@ -210,12 +214,31 @@ export class DocumentSession {
       }
       const generation = this.ownGeneration(folder.name);
       const key = cidKey(folder.cid);
-      if (generation === null && this.walked.has(key)) continue;
-      const entries = await this.tree.listDirectory(folder.cid, signal);
-      if (generation === null) completed.push(key);
-      else ownGenerations.set(generation, entries.filter(entry => isFile(entry) && entry.name !== BASE_FILE).length);
+      if (generation === null) {
+        if (this.walked.has(key)) continue;
+      } else {
+        const cachedCount = this.ownFolderCounts.get(key);
+        if (cachedCount !== undefined) {
+          ownGenerations.set(generation, cachedCount);
+          continue;
+        }
+      }
+      foldersToList.push({ cid: folder.cid, key, generation });
+    }
+    const listedFolders = await mapLimited(foldersToList, READ_CONCURRENCY, async (folder) => {
+      signal?.throwIfAborted();
+      return { folder, entries: await this.tree.listDirectory(folder.cid, signal) };
+    });
+    for (const { folder, entries } of listedFolders) {
+      if (folder.generation === null) {
+        completed.push(folder.key);
+      } else {
+        const count = entries.filter(entry => isFile(entry) && entry.name !== BASE_FILE).length;
+        ownGenerations.set(folder.generation, count);
+        completedOwnCounts.push([folder.key, count]);
+      }
       for (const entry of entries) {
-        if (isFile(entry)) files.push({ cid: entry.cid, own: generation !== null });
+        if (isFile(entry)) files.push({ cid: entry.cid, own: folder.generation !== null });
       }
     }
 
@@ -235,6 +258,7 @@ export class DocumentSession {
     }
     this.adoptOwnFolders(ownGenerations);
     for (const key of completed) this.walked.add(key);
+    for (const [key, count] of completedOwnCounts) this.ownFolderCounts.set(key, count);
     for (const file of unseen) {
       this.seen.add(cidKey(file.cid));
       if (!file.own) this.lastForeignAt = this.now();
@@ -250,9 +274,12 @@ export class DocumentSession {
   async filesKnown(documentEntries: readonly TreeEntry[]): Promise<number> {
     const updates = documentEntries.find(entry => entry.name === UPDATES_DIRECTORY && !isFile(entry));
     if (!updates) return 0;
+    const top = await this.tree.listDirectory(updates.cid);
+    const groups = await mapLimited(top, READ_CONCURRENCY, async (folder) => (
+      isFile(folder) ? [folder] : await this.tree.listDirectory(folder.cid)
+    ));
     let known = 0;
-    for (const folder of await this.tree.listDirectory(updates.cid)) {
-      const entries = isFile(folder) ? [folder] : await this.tree.listDirectory(folder.cid);
+    for (const entries of groups) {
       for (const entry of entries) {
         if (isFile(entry) && this.seen.has(cidKey(entry.cid))) known += 1;
       }
@@ -270,6 +297,7 @@ export class DocumentSession {
     const known = [...this.seen];
     this.seen.clear();
     this.walked.clear();
+    this.ownFolderCounts.clear();
     this.storedClocks.clear();
     this.storedTo.clear();
     this.own = { generation: 0, changeCount: 0, stale: new Set() };
@@ -327,7 +355,10 @@ export class DocumentSession {
       }
       const removed = this.now() - this.lastForeignAt >= this.quietMs ? [...this.own.stale] : [];
       change.removeDirectories = removed.map(generation => [UPDATES_DIRECTORY, this.folderName(generation)]);
-      await this.commit(change);
+      const writtenCids = await this.commit(change);
+      if (writtenCids) {
+        for (const cid of writtenCids) this.seen.add(cidKey(cid));
+      }
       for (const generation of removed) this.own.stale.delete(generation);
       this.noteStored(stored);
       return true;

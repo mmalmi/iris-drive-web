@@ -20,6 +20,7 @@ import {
   type PathKindReplacementOperation,
 } from './profileDrivePathKindMetadata';
 import { withoutReturnRequest } from './fileOwnershipMetadata';
+import { withModifiedAt } from '../lib/modifiedAt';
 import { moveEntriesInTree, type MoveResult } from '../lib/moveEntries';
 
 const META_DIRECTORY = PROFILE_DRIVE_METADATA_DIRECTORY;
@@ -41,6 +42,13 @@ export type ProfileDriveMutation =
 export interface ProfileDriveMutationOptions {
   recordTombstones?: boolean;
   tombstonedAt?: number;
+  /** Existing ancestor directories whose `meta.modified_at` should refresh in the same tree pass. */
+  touchDirs?: readonly string[][];
+}
+
+export interface SpliceEntriesOptions {
+  /** Existing ancestor directories whose `meta.modified_at` should refresh in the same tree pass. */
+  touchDirs?: readonly string[][];
 }
 
 export interface TreeEntryWrite {
@@ -171,6 +179,7 @@ export async function spliceEntriesInTree(
   tree: HashTree,
   root: CID,
   writes: readonly TreeEntryWrite[],
+  options: SpliceEntriesOptions = {},
 ): Promise<{
   root: CID;
   changed: boolean;
@@ -178,6 +187,9 @@ export async function spliceEntriesInTree(
   replacementPaths: string[];
   roleOperations: PathKindReplacementOperation[];
 }> {
+  const touchDirSet = options.touchDirs?.length
+    ? new Set(options.touchDirs.map((parts) => parts.flatMap((part) => part.split('/')).filter(Boolean).join('/')).filter(Boolean))
+    : null;
   const trie: WriteNode = { children: new Map(), path: [] };
   for (const write of writes) {
     const parts = write.path.flatMap((part) => part.split('/')).filter(Boolean);
@@ -250,12 +262,14 @@ export async function spliceEntriesInTree(
       }
       const sub = await apply(subCid, child);
       if (sub.changed || existing?.type !== LinkType.Dir) {
+        const baseMeta = child.leaf?.entry.meta ?? (existing?.type === LinkType.Dir ? existing.meta : undefined);
+        const meta = touchDirSet?.has(pathStr) ? withModifiedAt(baseMeta) : baseMeta;
         byName.set(name, {
           name,
           cid: sub.cid,
           size: 0,
           type: LinkType.Dir,
-          meta: child.leaf?.entry.meta ?? (existing?.type === LinkType.Dir ? existing.meta : undefined),
+          ...(meta !== undefined ? { meta } : {}),
         });
         changed = true;
       }
@@ -280,7 +294,7 @@ export async function setProfileDriveEntries(
   writes: readonly TreeEntryWrite[],
   options: ProfileDriveMutationOptions = {},
 ): Promise<CID> {
-  const spliced = await spliceEntriesInTree(tree, root, writes);
+  const spliced = await spliceEntriesInTree(tree, root, writes, { touchDirs: options.touchDirs });
   if (!spliced.changed || options.recordTombstones === false) return spliced.root;
   return updateMutationMetadata(tree, spliced.root, {
     add: spliced.deletedPaths,

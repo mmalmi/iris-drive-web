@@ -63,6 +63,9 @@ const MAX_CONTENT = 60_000;
 /** Asking the others again for missing edits waits at least this long. */
 const ASK_INTERVAL_MS = 3000;
 
+const utf8Decoder = new TextDecoder();
+const utf8Encoder = new TextEncoder();
+
 export interface LiveTransport {
   /** Starts passing on events of these topics; returns what stops it. */
   listen(topics: string[], receive: (event: Event) => void): () => void;
@@ -138,7 +141,7 @@ export function readAwarenessUpdate(update: Uint8Array): AwarenessEntry[] | null
       const clock = readVarUint();
       const length = readVarUint();
       if (pos + length > update.length) return null;
-      const state = JSON.parse(new TextDecoder().decode(update.subarray(pos, pos + length))) as unknown;
+      const state = JSON.parse(utf8Decoder.decode(update.subarray(pos, pos + length))) as unknown;
       pos += length;
       if (state !== null && (typeof state !== 'object' || Array.isArray(state))) return null;
       entries.push({ client, clock, state: state as Record<string, unknown> | null });
@@ -149,26 +152,46 @@ export function readAwarenessUpdate(update: Uint8Array): AwarenessEntry[] | null
   }
 }
 
+function varUintLength(input: number): number {
+  let value = input;
+  let len = 1;
+  while (value > 0x7f) {
+    len += 1;
+    value = Math.floor(value / 128);
+  }
+  return len;
+}
+
 /** An awareness update in the form y-protocols reads. */
 export function writeAwarenessUpdate(entries: AwarenessEntry[]): Uint8Array {
-  const bytes: number[] = [];
+  const encodedStates = entries.map(entry => utf8Encoder.encode(JSON.stringify(entry.state)));
+  let total = varUintLength(entries.length);
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    const state = encodedStates[i]!;
+    total += varUintLength(entry.client) + varUintLength(entry.clock) + varUintLength(state.length) + state.length;
+  }
+  const out = new Uint8Array(total);
+  let pos = 0;
   const writeVarUint = (input: number): void => {
     let value = input;
     while (value > 0x7f) {
-      bytes.push(0x80 | (value % 128));
+      out[pos++] = 0x80 | (value % 128);
       value = Math.floor(value / 128);
     }
-    bytes.push(value);
+    out[pos++] = value;
   };
   writeVarUint(entries.length);
-  for (const entry of entries) {
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    const state = encodedStates[i]!;
     writeVarUint(entry.client);
     writeVarUint(entry.clock);
-    const state = new TextEncoder().encode(JSON.stringify(entry.state));
     writeVarUint(state.length);
-    for (const byte of state) bytes.push(byte);
+    out.set(state, pos);
+    pos += state.length;
   }
-  return Uint8Array.from(bytes);
+  return out;
 }
 
 export class LiveChannel {
@@ -193,8 +216,8 @@ export class LiveChannel {
   #lastAwarenessAt = 0;
   #lastAskAt = 0;
   #lastAnswerAt = 0;
-  readonly #heartbeat: ReturnType<typeof setInterval>;
-  readonly #sweep: ReturnType<typeof setInterval>;
+  #heartbeat: ReturnType<typeof setInterval> | undefined;
+  #sweep: ReturnType<typeof setInterval> | undefined;
   #closed = false;
 
   constructor(options: LiveChannelOptions) {
@@ -205,8 +228,22 @@ export class LiveChannel {
     this.#deviceKey = getPublicKey(options.deviceSecretKey);
     this.#ydoc.on('update', this.#onUpdate);
     this.#presence.awareness.on('update', this.#onAwareness);
-    this.#heartbeat = setInterval(() => this.#beat(), HEARTBEAT_MS);
-    this.#sweep = setInterval(() => this.#dropQuiet(), 1000);
+  }
+
+  #startTimers(): void {
+    this.#heartbeat ??= setInterval(() => this.#beat(), HEARTBEAT_MS);
+    this.#sweep ??= setInterval(() => this.#dropQuiet(), 1000);
+  }
+
+  #stopTimers(): void {
+    if (this.#heartbeat !== undefined) {
+      clearInterval(this.#heartbeat);
+      this.#heartbeat = undefined;
+    }
+    if (this.#sweep !== undefined) {
+      clearInterval(this.#sweep);
+      this.#sweep = undefined;
+    }
   }
 
   /** The topics listened to, the one sent on first. */
@@ -228,9 +265,20 @@ export class LiveChannel {
     this.#keys = keys;
     for (const stop of this.#stopListening.splice(0)) stop();
     if (keys.length === 0) {
+      this.#stopTimers();
+      clearTimeout(this.#updateTimer);
+      this.#updateTimer = undefined;
+      clearTimeout(this.#awarenessTimer);
+      this.#awarenessTimer = undefined;
+      clearTimeout(this.#askTimer);
+      this.#askTimer = undefined;
+      clearTimeout(this.#answerTimer);
+      this.#answerTimer = undefined;
+      this.#pending = [];
       this.#forget(() => true);
       return;
     }
+    this.#startTimers();
     const topics = keys.map(key => key.topic);
     for (const transport of this.#options.transports) {
       try {
@@ -262,8 +310,7 @@ export class LiveChannel {
     removeAwarenessStates(this.#presence.awareness, [this.#presence.awareness.clientID], 'local');
     this.#closed = true;
     for (const stop of this.#stopListening.splice(0)) stop();
-    clearInterval(this.#heartbeat);
-    clearInterval(this.#sweep);
+    this.#stopTimers();
     clearTimeout(this.#updateTimer);
     clearTimeout(this.#awarenessTimer);
     clearTimeout(this.#askTimer);
@@ -505,11 +552,14 @@ export class LiveChannel {
   }
 
   #dropQuiet(): void {
+    if (this.#peers.size === 0 && this.#taken.size === 0) return;
     const now = this.#now();
-    this.#forget(peer => now - peer.seen > PEER_TIMEOUT_MS);
-    const oldest = now / 1000 - MAX_AGE_S;
-    for (const [id, createdAt] of this.#taken) {
-      if (createdAt < oldest) this.#taken.delete(id);
+    if (this.#peers.size > 0) this.#forget(peer => now - peer.seen > PEER_TIMEOUT_MS);
+    if (this.#taken.size > 0) {
+      const oldest = now / 1000 - MAX_AGE_S;
+      for (const [id, createdAt] of this.#taken) {
+        if (createdAt < oldest) this.#taken.delete(id);
+      }
     }
   }
 

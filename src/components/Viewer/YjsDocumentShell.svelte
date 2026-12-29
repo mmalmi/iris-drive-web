@@ -1,16 +1,14 @@
 <script lang="ts">
   import type { Editor } from '@tiptap/core';
   import { sharedCommentSpace } from '../../drive/sharedComments';
-  import { documentCommentAnchor, goToDocumentComment } from '../../lib/comments/sharedDocumentAnchor';
   import type { CommentAnchor } from '../../drive/guestCommentProtocol';
-  import SharedCommentThreads from '../Comments/SharedCommentThreads.svelte';
   import type { CommentsStore } from '../../lib/comments';
   import type { CommentsState } from '../../lib/comments/types';
-  import { AddCommentModal, CommentsPanel } from '../Comments';
-  import EditorToolbar from './EditorToolbar.svelte';
   import DocumentHeader from './DocumentHeader.svelte';
-  import DocumentLinkMenu from './DocumentLinkMenu.svelte';
   import { printAlone } from '../../lib/printAlone';
+
+  type ToolbarComponentType = typeof import('./EditorToolbar.svelte').default;
+  type LinkMenuComponentType = typeof import('./DocumentLinkMenu.svelte').default;
 
   const PRINT_STYLES = `
     @media print {
@@ -32,6 +30,8 @@
     drive: DriveDocument;
     notice: string;
     editor: Editor | undefined;
+    toolbarComponent?: ToolbarComponentType;
+    linkMenuComponent?: LinkMenuComponentType;
     hasTextSelection: boolean;
     userNpub: string | null;
     commentsState: CommentsState;
@@ -58,6 +58,8 @@
     drive,
     notice,
     editor,
+    toolbarComponent: ToolbarComponent,
+    linkMenuComponent: LinkMenuComponent,
     hasTextSelection,
     userNpub,
     commentsState,
@@ -80,17 +82,26 @@
 
   let canEdit = $derived(drive.canEdit);
   let selection: CommentAnchor | undefined;
+  let anchorTools = $state.raw<typeof import('../../lib/comments/sharedDocumentAnchor') | undefined>(undefined);
   $effect(() => {
     const current = editor;
     if (!current || !$sharedCommentSpace || !editorElement) return;
     const element = editorElement;
     selection = undefined;
+    let active = true;
+    void import('../../lib/comments/sharedDocumentAnchor').then((tools) => {
+      if (active) anchorTools = tools;
+    });
     const capture = () => {
+      if (!anchorTools) return;
       const native = document.getSelection();
-      if (native?.anchorNode && element.contains(native.anchorNode)) selection = documentCommentAnchor(current);
+      if (native?.anchorNode && element.contains(native.anchorNode)) selection = anchorTools.documentCommentAnchor(current);
     };
     document.addEventListener('selectionchange', capture);
-    return () => document.removeEventListener('selectionchange', capture);
+    return () => {
+      active = false;
+      document.removeEventListener('selectionchange', capture);
+    };
   });
   let loading = $derived(drive.loading);
   let missing = $derived(drive.missing);
@@ -123,7 +134,12 @@
 </script>
 
 {#snippet sharedThreads()}
-  <SharedCommentThreads getAnchor={() => selection ?? (editor && documentCommentAnchor(editor))} goTo={anchor => editor && goToDocumentComment(editor, anchor)} />
+  {#await import('../Comments/SharedCommentThreads.svelte') then { default: SharedCommentThreads }}
+    <SharedCommentThreads
+      getAnchor={() => selection ?? (editor && anchorTools?.documentCommentAnchor(editor))}
+      goTo={anchor => editor && anchorTools?.goToDocumentComment(editor, anchor)}
+    />
+  {/await}
 {/snippet}
 
 <div class="flex-1 flex flex-col min-h-0 bg-surface-0" data-testid="document-editor">
@@ -139,8 +155,8 @@
     {#await import('./VersionBar.svelte') then { default: VersionBar }}
       <VersionBar {drive} onrestore={onRestoreVersion} />
     {/await}
-  {:else if canEdit && editor && !loading}
-    <EditorToolbar
+  {:else if canEdit && editor && !loading && ToolbarComponent}
+    <ToolbarComponent
       {editor}
       {hasTextSelection}
       {userNpub}
@@ -178,8 +194,8 @@
           <div bind:this={editorElement} class="document-container" class:hidden={previewing} data-testid="document-content"></div>
           {#if previewing}
             <div bind:this={versionElement} class="document-container" data-testid="document-version"></div>
-          {:else if canEdit && editor && pageElement}
-            <DocumentLinkMenu {editor} page={pageElement} bind:editing={linkEditing} />
+          {:else if canEdit && editor && pageElement && LinkMenuComponent}
+            <LinkMenuComponent {editor} page={pageElement} bind:editing={linkEditing} />
           {/if}
         {/if}
       </div>
@@ -187,13 +203,16 @@
 
     {#if commentsStore && commentsState.panelOpen}
       <div class="w-80 max-w-[85vw] shrink-0 border-l border-surface-2 bg-surface-1">
-        <CommentsPanel
-          {commentsStore}
-          userNpub={canEdit ? userNpub : null}
-          onClickThread={onClickThread}
-          onDeleteThread={onDeleteThread}
-          sharedThreads={$sharedCommentSpace && !previewing ? sharedThreads : undefined}
-        />
+        {#await import('../Comments/CommentsPanel.svelte') then { default: CommentsPanel }}
+          <CommentsPanel
+            {commentsStore}
+            {commentsState}
+            userNpub={canEdit ? userNpub : null}
+            onClickThread={onClickThread}
+            onDeleteThread={onDeleteThread}
+            sharedThreads={$sharedCommentSpace && !previewing ? sharedThreads : undefined}
+          />
+        {/await}
       </div>
     {/if}
 
@@ -213,12 +232,16 @@
   class="hidden"
 />
 
-<AddCommentModal
-  show={showAddCommentModal}
-  quotedText={pendingCommentText}
-  onSubmit={onAddCommentSubmit}
-  onCancel={onAddCommentCancel}
-/>
+{#if showAddCommentModal}
+  {#await import('../Comments/AddCommentModal.svelte') then { default: AddCommentModal }}
+    <AddCommentModal
+      show={showAddCommentModal}
+      quotedText={pendingCommentText}
+      onSubmit={onAddCommentSubmit}
+      onCancel={onAddCommentCancel}
+    />
+  {/await}
+{/if}
 
 <style>
   .document-page {

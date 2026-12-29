@@ -11,7 +11,7 @@ import { Color, TextStyle } from '@tiptap/extension-text-style';
 import Highlight from '@tiptap/extension-highlight';
 import * as Y from 'yjs';
 import { CommentMark, createCommentsStore, type CommentsStore } from '../comments';
-import { ATTACHMENT_SCHEME } from './imageAttachments';
+import { ATTACHMENT_SCHEME, attachmentFilename } from './imageAttachments';
 import { htmlForeignImageSources, htmlIsOnlyPictures, imageFiles, importForeignImages, rewriteCopiedHtml } from './pastedImages';
 import type { CommentsState } from '../comments/types';
 import type { LivePresence } from './presence.svelte';
@@ -23,11 +23,33 @@ function isAllowedDocumentLinkUri(url: string): boolean {
   return trimmed.length > 0 && !/[\u0000-\u001f\u007f]/.test(trimmed) && SAFE_LINK_HREF_RE.test(trimmed);
 }
 
+interface SafeDocumentImageOptions {
+  inline: boolean;
+  allowBase64: boolean;
+  HTMLAttributes: Record<string, unknown>;
+  resolveImageSrc?: (img: HTMLImageElement) => void;
+  onImageMounted?: (img: HTMLImageElement) => void;
+  onImageDestroyed?: (img: HTMLImageElement) => void;
+}
+
 /**
  * Only render `attachments:` images in the live DOM so collaborator-inserted
  * or pasted foreign URLs never trigger direct unproxied browser requests.
+ * Resolves attachment URLs via a lightweight NodeView rather than observing
+ * every DOM mutation in the document subtree.
  */
-const SafeDocumentImage = Image.extend({
+const SafeDocumentImage = Image.extend<SafeDocumentImageOptions>({
+  addOptions() {
+    return {
+      ...this.parent?.(),
+      inline: false,
+      allowBase64: false,
+      HTMLAttributes: {},
+      resolveImageSrc: undefined,
+      onImageMounted: undefined,
+      onImageDestroyed: undefined,
+    };
+  },
   addInputRules() {
     return [];
   },
@@ -37,6 +59,43 @@ const SafeDocumentImage = Image.extend({
       delete attrs.src;
     }
     return ['img', attrs];
+  },
+  addNodeView() {
+    const { HTMLAttributes, resolveImageSrc, onImageMounted, onImageDestroyed } = this.options;
+    return ({ node }) => {
+      const img = document.createElement('img');
+      const apply = (current: typeof node) => {
+        const attrs = mergeAttributes(HTMLAttributes, current.attrs);
+        const filename = attachmentFilename(typeof attrs.src === 'string' ? attrs.src : null);
+        if (filename) {
+          if (img.dataset.attachment !== filename) {
+            img.dataset.attachment = filename;
+            img.removeAttribute('src');
+          }
+          resolveImageSrc?.(img);
+        } else {
+          delete img.dataset.attachment;
+          if (img.hasAttribute('src')) img.removeAttribute('src');
+        }
+        if (typeof attrs.alt === 'string') img.alt = attrs.alt;
+        else img.removeAttribute('alt');
+        if (typeof attrs.title === 'string') img.title = attrs.title;
+        else img.removeAttribute('title');
+      };
+      apply(node);
+      onImageMounted?.(img);
+      return {
+        dom: img,
+        update(updatedNode) {
+          if (updatedNode.type !== node.type) return false;
+          apply(updatedNode);
+          return true;
+        },
+        destroy() {
+          onImageDestroyed?.(img);
+        },
+      };
+    };
   },
 });
 
@@ -113,11 +172,14 @@ function otherCaret(user: { name: string; color: string; key?: string }): HTMLEl
 interface YjsTiptapEditorSetup {
   editor: Editor;
   commentsStore: CommentsStore;
+  /** Re-resolves only currently mounted image elements when new attachments arrive. */
+  resolveImages: () => void;
 }
 
 export function createYjsTiptapEditor(options: CreateYjsTiptapEditorOptions): YjsTiptapEditorSetup {
   const commentsStore = createCommentsStore(options.ydoc);
   const unsubComments = commentsStore.subscribe(options.onCommentsState);
+  const mountedImages = new Set<HTMLImageElement>();
   const editor = new Editor({
     element: options.element,
     extensions: [
@@ -137,7 +199,13 @@ export function createYjsTiptapEditor(options: CreateYjsTiptapEditorOptions): Yj
         render: otherCaret,
       })] : []),
       // data: pictures are accepted on paste only to be stored as attachments at once.
-      SafeDocumentImage.configure({ inline: false, allowBase64: true }),
+      SafeDocumentImage.configure({
+        inline: false,
+        allowBase64: true,
+        resolveImageSrc: options.resolveImageSrc,
+        onImageMounted: (img) => { mountedImages.add(img); },
+        onImageDestroyed: (img) => { mountedImages.delete(img); },
+      }),
       TableKit.configure({ table: { resizable: options.canEdit } }),
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
       TextStyle,
@@ -246,39 +314,18 @@ export function createYjsTiptapEditor(options: CreateYjsTiptapEditorOptions): Yj
     }, 0);
   }
 
-  const observer = new MutationObserver((mutations) => {
-    for (const mutation of mutations) {
-      if (mutation.type === 'attributes' && mutation.target instanceof HTMLImageElement) {
-        options.resolveImageSrc(mutation.target);
-        continue;
-      }
-      for (const node of mutation.addedNodes) {
-        if (node instanceof HTMLImageElement) {
-          options.resolveImageSrc(node);
-        } else if (node instanceof HTMLElement) {
-          const images = node.querySelectorAll('img');
-          for (const img of images) {
-            options.resolveImageSrc(img as HTMLImageElement);
-          }
-        }
-      }
-    }
-  });
-
-  observer.observe(options.element, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
-  const existingImages = options.element.querySelectorAll('img');
-  for (const img of existingImages) {
-    options.resolveImageSrc(img as HTMLImageElement);
-  }
+  const resolveImages = (): void => {
+    for (const img of mountedImages) options.resolveImageSrc(img);
+  };
 
   const editorOriginalDestroy = editor.destroy.bind(editor);
   editor.destroy = () => {
-    observer.disconnect();
+    mountedImages.clear();
     options.element.removeEventListener('copy', nameCopiedPictures);
     options.element.removeEventListener('cut', nameCopiedPictures);
     unsubComments();
     editorOriginalDestroy();
   };
 
-  return { editor, commentsStore };
+  return { editor, commentsStore, resolveImages };
 }

@@ -15,6 +15,7 @@
     versionMoment,
     versionTimeline,
     versionUpdate,
+    type DocumentUpdateFile,
     type StoredFile,
     type Version,
   } from '../../lib/yjs/versionHistory';
@@ -39,13 +40,15 @@
   let failed = $state('');
   /** Files already read, by hash; versions share most of them. */
   const contents = new Map<string, Uint8Array>();
+  /** Unchanged writer folders already listed, by folder name + hash. */
+  const folderCache = new Map<string, DocumentUpdateFile[]>();
 
   // The folder changes with every save, here or arriving from another device.
   $effect(() => {
     const folder = drive.folder;
     if (!folder) return;
     let current = true;
-    listStoredFiles(getTree(), folder)
+    listStoredFiles(getTree(), folder, folderCache)
       .then((found) => {
         if (current) files = found;
       })
@@ -119,10 +122,13 @@
 
   /** Times as the list shows them, with seconds where two would otherwise read the same. */
   let clocks = $derived.by(() => {
-    const minutes = versions.map(version => `${versionDay(version.time)} ${versionClock(version.time)}`);
+    const now = Date.now();
+    const keys = versions.map(version => `${versionDay(version.time, now)}\0${versionClock(version.time)}`);
+    const counts: Record<string, number> = Object.create(null);
+    for (const key of keys) counts[key] = (counts[key] ?? 0) + 1;
     return new Map(versions.map((version, index) => [
       version.time,
-      minutes.indexOf(minutes[index]) !== minutes.lastIndexOf(minutes[index]) ? versionClock(version.time, true) : versionClock(version.time),
+      counts[keys[index]!] > 1 ? versionClock(version.time, true) : versionClock(version.time),
     ]));
   });
 

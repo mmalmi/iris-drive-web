@@ -25,6 +25,7 @@ import { shareParticipantProfiles } from '../../drive/protocolShareBase';
 import { sharedFolderKeyRecipientPubkeys } from '../../drive/protocolShareRecipients';
 import { projectSharedFolderView } from '../../drive/protocolShareView';
 import { memberNpub } from '../../drive/people';
+import { guestGrants } from '../../drive/guestLinkProtocol';
 import type { NostrIdentitySecretEpoch, SharedFolder, SignedNostrIdentityRosterOp } from '../../drive/protocolTypes';
 import { secretId, type LiveSecretKind } from './liveKeys';
 
@@ -50,6 +51,18 @@ export interface LiveAccess {
   secrets: LiveSecret[];
   /** Every device that may read the document, by its key. */
   devices: ReadonlyMap<string, LiveDevice>;
+  /** True when active share link grants allow guests not yet in `devices` to join live. */
+  hasGuestGrants?: boolean;
+}
+
+/** True when at least one device other than `ownDeviceKey` (or an active guest link) can take part. */
+export function hasLiveAudience(access: LiveAccess | null, ownDeviceKey: string): boolean {
+  if (!access) return false;
+  if (access.hasGuestGrants) return true;
+  for (const key of access.devices.keys()) {
+    if (key !== ownDeviceKey) return true;
+  }
+  return false;
 }
 
 /** The name and npub of the account this device is signed in to. */
@@ -126,7 +139,7 @@ export function shareLiveAccess(folder: SharedFolder, deviceKey: string, deviceS
   for (const key of guestWriters) {
     if (!devices.has(key)) devices.set(key, { id: key, name: 'Guest', npub: null, canEdit: true });
   }
-  return { kind: 'share', secrets, devices };
+  return { kind: 'share', secrets, devices, hasGuestGrants: guestGrants(folder).size > 0 };
 }
 
 export function driveLiveAccess(

@@ -12,8 +12,6 @@
   import { sharedCommentSpace } from '../../drive/sharedComments';
   import { showToast } from '../../stores/toast';
   import AccessBadge from '../AccessBadge.svelte';
-  import PresenceAvatars from './PresenceAvatars.svelte';
-  import PopupMenu from '../Sheets/PopupMenu.svelte';
   import { HISTORY_SHORTCUT } from './versionShortcut';
 
   interface Props {
@@ -130,7 +128,11 @@
   <AccessBadge access={drive.access} label onclick={drive.canManage && !drive.loading ? () => void drive.share() : undefined} />
 
   <div class="ml-auto flex items-center gap-1 shrink-0">
-    <PresenceAvatars presence={drive.presence} />
+    {#if drive.presence.peers.length > 0}
+      {#await import('./PresenceAvatars.svelte') then { default: PresenceAvatars }}
+        <PresenceAvatars presence={drive.presence} />
+      {/await}
+    {/if}
     <!-- Saving happens on its own; only its outcome is worth a glance. -->
     <span class="text-xs text-text-3 flex items-center gap-1 mr-1" role="status" data-testid="document-save-status" data-state={saveStatus}>
       {#if saveStatus === 'deleted'}
@@ -165,12 +167,14 @@
 </div>
 
 {#if menuAt}
-  <PopupMenu
-    x={menuAt.x}
-    y={menuAt.y}
-    items={[{ label: 'Version history', icon: 'i-lucide-history', hint: HISTORY_SHORTCUT, action: () => drive.openHistory(), testId: 'version-history' }]}
-    onclose={() => { menuAt = null; }}
-  />
+  {#await import('../Sheets/PopupMenu.svelte') then { default: PopupMenu }}
+    <PopupMenu
+      x={menuAt.x}
+      y={menuAt.y}
+      items={[{ label: 'Version history', icon: 'i-lucide-history', hint: HISTORY_SHORTCUT, action: () => drive.openHistory(), testId: 'version-history' }]}
+      onclose={() => { menuAt = null; }}
+    />
+  {/await}
 {/if}
 
 <style>

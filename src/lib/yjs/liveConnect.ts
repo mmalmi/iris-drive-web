@@ -14,7 +14,7 @@ import { guestWritersChanged } from '../../drive/guestRooms';
 import { activeShareScope } from '../../drive/shareScope';
 import { accountsStore } from '../../accounts';
 import { createIdentityProfileNameStore } from '../../stores/identityProfile';
-import { accountLiveAccess, driveLiveAccess, shareLiveAccess, type LiveAccess, type OwnAccount } from './liveAccess';
+import { accountLiveAccess, driveLiveAccess, hasLiveAudience, shareLiveAccess, type LiveAccess, type OwnAccount } from './liveAccess';
 import { LiveChannel } from './liveChannel';
 import { deriveLiveKey, type LivePlace } from './liveKeys';
 import { fipsLiveTransport, nostrLiveTransport } from './liveTransports';
@@ -61,13 +61,14 @@ export function connectLive(options: ConnectLiveOptions): LiveConnection | null 
   const { presence, place } = options;
 
   let access: LiveAccess | null = null;
+  const emptyAudience = new Set<string>();
   const channel = new LiveChannel({
     ydoc: options.ydoc,
     presence,
     deviceSecretKey,
     transports: [
       nostrLiveTransport(nostr),
-      fipsLiveTransport({ audience: () => new Set(access?.devices.keys()), ownKey: deviceKey }),
+      fipsLiveTransport({ audience: () => access?.devices ?? emptyAudience, ownKey: deviceKey }),
     ],
     canEdit: options.canEdit,
     online: () => navigator.onLine,
@@ -94,6 +95,17 @@ export function connectLive(options: ConnectLiveOptions): LiveConnection | null 
   let inputs: unknown[] = [];
   let shares: AcceptedShareRecord[] = [];
   let guestVersion = 0;
+  let stopName: (() => void) | undefined;
+  const ensureNameSubscription = (): void => {
+    if (chosen || stopName) return;
+    const profileId = getCurrentNostrIdentitySession()?.profileId;
+    stopName = createIdentityProfileNameStore(profileId, deviceKey).subscribe(({ name }) => {
+      if (!name || name === ownName) return;
+      ownName = name;
+      presence.setUser({ ...presence.user, name });
+      follow();
+    });
+  };
   const follow = (): void => {
     const state = nostrStore.getState();
     const session = getCurrentNostrIdentitySession();
@@ -101,7 +113,9 @@ export function connectLive(options: ConnectLiveOptions): LiveConnection | null 
     if (next.length === inputs.length && next.every((value, index) => value === inputs[index])) return;
     inputs = next;
     access = currentAccess(place.scope, state, shares, deviceKey, deviceSecretKey, { name: ownName || 'Someone', npub: state.npub });
-    channel.setKeys(access ? access.secrets.map(({ id, secret }) => deriveLiveKey(access!.kind, secret, id, place)) : []);
+    const active = hasLiveAudience(access, deviceKey);
+    if (active) ensureNameSubscription();
+    channel.setKeys(active && access ? access.secrets.map(({ id, secret }) => deriveLiveKey(access!.kind, secret, id, place)) : []);
     channel.recheck();
   };
   const stopShares = acceptedShares.subscribe((records) => {
@@ -110,14 +124,6 @@ export function connectLive(options: ConnectLiveOptions): LiveConnection | null 
   });
   const stopGuestWriters = guestWritersChanged.subscribe(version => { guestVersion = version; follow(); });
   const stopNostr = nostrStore.subscribe(() => follow());
-
-  const profileId = getCurrentNostrIdentitySession()?.profileId;
-  const stopName = chosen ? () => {} : createIdentityProfileNameStore(profileId, deviceKey).subscribe(({ name }) => {
-    if (!name || name === ownName) return;
-    ownName = name;
-    presence.setUser({ ...presence.user, name });
-    follow();
-  });
 
   // Leaving the page says goodbye at once, and so does a tab hidden for
   // long, whose heartbeat the browser then slows below what keeps it shown.
@@ -154,7 +160,7 @@ export function connectLive(options: ConnectLiveOptions): LiveConnection | null 
       window.removeEventListener('pageshow', onPageShow);
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisibility);
-      stopName();
+      stopName?.();
       stopShares();
       stopGuestWriters();
       stopNostr();
