@@ -18,10 +18,20 @@ export interface SnapshotOptions {
   scale?: number;
 }
 
+let cachedSlideStyles: { sheets: CSSStyleSheet[]; css: string } | null = null;
+
 /** The rules of the page's stylesheets that slides are drawn with. */
 function slideStyles(): string {
+  const current = [...document.styleSheets];
+  if (
+    cachedSlideStyles
+    && cachedSlideStyles.sheets.length === current.length
+    && cachedSlideStyles.sheets.every((sheet, index) => sheet === current[index])
+  ) {
+    return cachedSlideStyles.css;
+  }
   const rules: string[] = [];
-  for (const sheet of [...document.styleSheets]) {
+  for (const sheet of current) {
     let list: CSSRuleList;
     try {
       list = sheet.cssRules;
@@ -33,7 +43,9 @@ function slideStyles(): string {
       if (/slide-surface|slide-text|\.el-|point-in/.test(text)) rules.push(text);
     }
   }
-  return rules.join('\n');
+  const css = rules.join('\n');
+  cachedSlideStyles = { sheets: current, css };
+  return css;
 }
 
 function waitForImage(image: HTMLImageElement): Promise<void> {

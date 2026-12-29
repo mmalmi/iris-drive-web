@@ -27,7 +27,7 @@
   let height = $state(readHeight());
   let resizing = $state(false);
   let stored = $derived.by(() => {
-    void editorState.revision;
+    void editorState.notesRevision;
     return editorState.current?.notes?.toString() ?? '';
   });
 

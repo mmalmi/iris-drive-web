@@ -56,23 +56,42 @@ export function frameCorners(frame: Frame): Point[] {
 
 /** The upright box a frame occupies. Works for lines too, whose width or height may be negative. */
 export function frameBox(frame: Frame): Box {
-  const corners = frameCorners(frame);
-  return {
-    left: Math.min(...corners.map(corner => corner.x)),
-    top: Math.min(...corners.map(corner => corner.y)),
-    right: Math.max(...corners.map(corner => corner.x)),
-    bottom: Math.max(...corners.map(corner => corner.y)),
-  };
+  if (!frame.rot) {
+    const x2 = frame.x + frame.w;
+    const y2 = frame.y + frame.h;
+    return {
+      left: frame.x < x2 ? frame.x : x2,
+      top: frame.y < y2 ? frame.y : y2,
+      right: frame.x > x2 ? frame.x : x2,
+      bottom: frame.y > y2 ? frame.y : y2,
+    };
+  }
+  const rad = frame.rot * RADIANS;
+  const cos = Math.abs(Math.cos(rad));
+  const sin = Math.abs(Math.sin(rad));
+  const hw = Math.abs(frame.w) / 2;
+  const hh = Math.abs(frame.h) / 2;
+  const dx = hw * cos + hh * sin;
+  const dy = hw * sin + hh * cos;
+  const cx = frame.x + frame.w / 2;
+  const cy = frame.y + frame.h / 2;
+  return { left: cx - dx, top: cy - dy, right: cx + dx, bottom: cy + dy };
 }
 
 export function unionBox(boxes: Box[]): Box | null {
   if (boxes.length === 0) return null;
-  return {
-    left: Math.min(...boxes.map(box => box.left)),
-    top: Math.min(...boxes.map(box => box.top)),
-    right: Math.max(...boxes.map(box => box.right)),
-    bottom: Math.max(...boxes.map(box => box.bottom)),
-  };
+  let left = boxes[0]!.left;
+  let top = boxes[0]!.top;
+  let right = boxes[0]!.right;
+  let bottom = boxes[0]!.bottom;
+  for (let i = 1; i < boxes.length; i += 1) {
+    const box = boxes[i]!;
+    if (box.left < left) left = box.left;
+    if (box.top < top) top = box.top;
+    if (box.right > right) right = box.right;
+    if (box.bottom > bottom) bottom = box.bottom;
+  }
+  return { left, top, right, bottom };
 }
 
 export function boxesOverlap(a: Box, b: Box): boolean {

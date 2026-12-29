@@ -13,7 +13,7 @@
  * a time, and text shrunk to fit (PowerPoint shrinks it again itself).
  */
 import { appearanceTiming } from './pptxTiming';
-import { strToU8, zipSync } from 'fflate';
+import { strToU8, zipSync, type Zippable } from 'fflate';
 import * as Y from 'yjs';
 import { SLIDE_HEIGHT, SLIDE_WIDTH, type Slide, type SlideElement } from './model';
 import { cellKey, cellPlace, edgeBorder, type CellBorder, type Side } from './table';
@@ -367,22 +367,31 @@ export async function deckToPptx(options: PptxOptions): Promise<Uint8Array> {
   const media = new Map<string, { path: string; image: PptxImage } | null>();
   const types = new Set<string>();
 
-  // Every picture once, however often it is used.
+  // Every picture once, however often it is used; fetch unique attachments in parallel.
+  const uniqueImages: string[] = [];
+  const seenImages = new Set<string>();
   for (const slide of slides) {
     for (const element of slide.elements) {
-      if (element.type !== 'image' || !element.src || media.has(element.src)) continue;
-      const image = await options.loadImage(element.src).catch(() => null);
-      if (!image) {
-        media.set(element.src, null);
-        continue;
-      }
-      const ext = image.ext === 'jpg' ? 'jpeg' : image.ext;
-      const path = `ppt/media/image${media.size + 1}.${ext}`;
-      files[path] = image.bytes;
-      types.add(ext);
-      media.set(element.src, { path, image });
+      if (element.type !== 'image' || !element.src || seenImages.has(element.src)) continue;
+      seenImages.add(element.src);
+      uniqueImages.push(element.src);
     }
   }
+  const loadedImages = await Promise.all(uniqueImages.map(src => options.loadImage(src).catch(() => null)));
+  const uncompressedPaths = new Set<string>();
+  uniqueImages.forEach((src, index) => {
+    const image = loadedImages[index];
+    if (!image) {
+      media.set(src, null);
+      return;
+    }
+    const ext = image.ext === 'jpg' ? 'jpeg' : image.ext;
+    const path = `ppt/media/image${media.size + 1}.${ext}`;
+    files[path] = image.bytes;
+    if (ext !== 'svg') uncompressedPaths.add(path);
+    types.add(ext);
+    media.set(src, { path, image });
+  });
 
   const slideRefs: string[] = [];
   slides.forEach((slide, index) => {
@@ -500,9 +509,12 @@ export async function deckToPptx(options: PptxOptions): Promise<Uint8Array> {
   const mediaTypes: Record<string, string> = { png: 'image/png', jpeg: 'image/jpeg', gif: 'image/gif', svg: 'image/svg+xml', webp: 'image/webp' };
   put('[Content_Types].xml', `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${[...types].map(ext => `<Default Extension="${ext}" ContentType="${mediaTypes[ext] ?? 'application/octet-stream'}"/>`).join('')}${overrides.map(([path, type]) => `<Override PartName="${path}" ContentType="${type}"/>`).join('')}</Types>`);
 
-  // [Content_Types].xml goes first, as some readers expect.
-  const ordered: Record<string, Uint8Array> = { '[Content_Types].xml': files['[Content_Types].xml']! };
-  for (const [path, bytes] of Object.entries(files)) if (path !== '[Content_Types].xml') ordered[path] = bytes;
+  // [Content_Types].xml goes first, as some readers expect. Store already-compressed images without re-deflating.
+  const ordered: Zippable = { '[Content_Types].xml': files['[Content_Types].xml']! };
+  for (const [path, bytes] of Object.entries(files)) {
+    if (path === '[Content_Types].xml') continue;
+    ordered[path] = uncompressedPaths.has(path) ? [bytes, { level: 0 }] : bytes;
+  }
   return zipSync(ordered, { level: 6 });
 }
 

@@ -1,10 +1,12 @@
 <script lang="ts">
   /** The deck as a row of small slides: pick one to work on, drag to reorder. Down the side, or along the bottom on a phone. */
   import { tick } from 'svelte';
+  import { SLIDE_HEIGHT, SLIDE_WIDTH, type Slide } from '../../lib/slides/model';
+  import { paletteFor, resolveColour } from '../../lib/slides/themes';
   import type { SlidesEditorState } from '../../lib/slides/editorState.svelte';
   import SlideView from './SlideView.svelte';
   import Popover from './Popover.svelte';
-  import { onSlide } from './PresenceOutlines.svelte';
+  import { slidePlace } from './PresenceOutlines.svelte';
   import type { PresenceState } from '../../lib/yjs/presence.svelte';
 
   interface Props {
@@ -24,11 +26,18 @@
   const HOLD_SLACK = 8;
   const modifier = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 
+  const WINDOW_THRESHOLD = 16;
+  const OVERSCAN = 4;
+
   let list: HTMLElement | undefined = $state();
   let listWidth = $state(0);
   let listHeight = $state(0);
+  let scrollPos = $state(0);
   let sideways = $derived(listHeight < 140 && listWidth > listHeight);
   let thumbWidth = $derived(sideways ? Math.max(64, Math.round((listHeight - 20) * 16 / 9)) : Math.max(80, listWidth - 48));
+  let thumbHeight = $derived(thumbWidth * SLIDE_HEIGHT / SLIDE_WIDTH);
+  let itemPitch = $derived((sideways ? thumbWidth : thumbHeight) + 10);
+  let viewportExtent = $derived(sideways ? listWidth : listHeight);
 
   let pressed: { id: string; x: number; y: number; dragging: boolean; picked: boolean; touch: boolean } | null = null;
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
@@ -42,6 +51,37 @@
 
   let canEdit = $derived(editorState.canEdit);
   let slides = $derived(editorState.slides);
+  let pickedSet = $derived(editorState.pickedSet);
+
+  // For larger decks, mount full SlideViews only for thumbnails near the scroll window (plus current/picked slides).
+  let windowStart = $derived(
+    slides.length <= WINDOW_THRESHOLD ? 0 : Math.max(0, Math.floor(scrollPos / Math.max(1, itemPitch)) - OVERSCAN),
+  );
+  let windowEnd = $derived(
+    slides.length <= WINDOW_THRESHOLD
+      ? slides.length - 1
+      : Math.min(slides.length - 1, Math.ceil((scrollPos + Math.max(viewportExtent, 600)) / Math.max(1, itemPitch)) + OVERSCAN),
+  );
+
+  let presenceBySlide = $derived.by(() => {
+    const map: Record<string, PresenceState[]> = Object.create(null);
+    for (const state of others) {
+      const id = slidePlace(state)?.id;
+      if (!id) continue;
+      (map[id] ??= []).push(state);
+    }
+    return map;
+  });
+
+  function placeholderBg(slide: Slide): string {
+    const palette = paletteFor(editorState.theme, slide.layout);
+    return resolveColour(slide.background, palette) ?? palette.background;
+  }
+
+  function onScroll(): void {
+    if (!list) return;
+    scrollPos = sideways ? list.scrollLeft : list.scrollTop;
+  }
 
   // The slide being worked on stays in view.
   $effect(() => {
@@ -49,7 +89,9 @@
     void slides.length;
     if (!id || !list) return;
     void tick().then(() => {
-      list?.querySelector(`[data-slide="${id}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      if (!list) return;
+      list.querySelector(`[data-slide="${id}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      scrollPos = sideways ? list.scrollLeft : list.scrollTop;
     });
   });
 
@@ -175,8 +217,8 @@
     action();
   }
 
-  let firstPicked = $derived(slides.findIndex(slide => editorState.pickedSlides.includes(slide.id)));
-  let lastPicked = $derived(slides.findLastIndex(slide => editorState.pickedSlides.includes(slide.id)));
+  let firstPicked = $derived(slides.findIndex(slide => pickedSet.has(slide.id)));
+  let lastPicked = $derived(slides.findLastIndex(slide => pickedSet.has(slide.id)));
 </script>
 
 <div
@@ -192,17 +234,22 @@
   aria-orientation={sideways ? 'horizontal' : 'vertical'}
   data-testid="slide-strip"
   onfocus={() => (editorState.area = 'strip')}
+  onscroll={onScroll}
 >
   {#each slides as slide, index (slide.id)}
+    {@const isCurrent = slide.id === editorState.currentId}
+    {@const isPicked = pickedSet.has(slide.id)}
+    {@const mountThumb = listWidth > 0 && ((index >= windowStart && index <= windowEnd) || isCurrent || isPicked)}
+    {@const here = presenceBySlide[slide.id]}
     <div
       class="item"
-      class:current={slide.id === editorState.currentId}
-      class:picked={editorState.pickedSlides.includes(slide.id)}
+      class:current={isCurrent}
+      class:picked={isPicked}
       data-slide={slide.id}
       data-testid="slide-thumb"
       role="option"
       tabindex="-1"
-      aria-selected={editorState.pickedSlides.includes(slide.id)}
+      aria-selected={isPicked}
       aria-label="Slide {index + 1}"
       onpointerdown={event => onPointerDown(event, slide.id)}
       onpointermove={onPointerMove}
@@ -217,16 +264,17 @@
         {/if}
       </span>
       <div class="thumb">
-        <SlideView {slide} theme={editorState.theme} {urls} width={thumbWidth} />
-        {#if others.length > 0}
-          {@const here = onSlide(others, slide.id)}
-          {#if here.length > 0}
-            <span class="here" data-testid="slide-thumb-presence">
-              {#each here.slice(0, 3) as state (state.clientId)}
-                <span class="here-dot" style:background-color={state.user.color} title={state.user.name || 'Someone'} data-name={state.user.name} data-initial={(Array.from(state.user.name.trim() || '?')[0] ?? '?').toUpperCase()}></span>
-              {/each}
-            </span>
-          {/if}
+        {#if mountThumb}
+          <SlideView {slide} theme={editorState.theme} {urls} width={thumbWidth} defer lazyImages />
+        {:else}
+          <div class="thumb-placeholder" style:width="{thumbWidth}px" style:height="{thumbHeight}px" style:background={placeholderBg(slide)}></div>
+        {/if}
+        {#if here && here.length > 0}
+          <span class="here" data-testid="slide-thumb-presence">
+            {#each here.slice(0, 3) as state (state.clientId)}
+              <span class="here-dot" style:background-color={state.user.color} title={state.user.name || 'Someone'} data-name={state.user.name} data-initial={(Array.from(state.user.name.trim() || '?')[0] ?? '?').toUpperCase()}></span>
+            {/each}
+          </span>
         {/if}
         {#if canEdit}
           <button

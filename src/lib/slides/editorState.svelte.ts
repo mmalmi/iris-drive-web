@@ -26,11 +26,10 @@ import {
 import { DEFAULT_LAYOUT, layoutById } from './layouts';
 import { DEFAULT_THEME, paletteFor, textStyle, themeById, type Palette, type Theme } from './themes';
 import { MAX_FONT_SIZE, MIN_FONT_SIZE, selectAllText } from './richText';
-import { comparePositions } from './order';
 import { cellKey, cellPlace, cellRect, newTable, rectKeys, stepCell, type CellRect } from './table';
 import { growTable } from './tableEditing';
 import { readTransition, type Transition } from './motion';
-import { reuse } from './slideData';
+import { classifySlideEvents, mergeSlides } from './slideData';
 import { pictureSize } from '../pictures';
 import { SEED_ORIGIN, browserId, seedDeck, settleSeeds, untouched } from './seedSlide';
 import type { ClipboardPayload } from './clipboard';
@@ -70,11 +69,16 @@ export class SlidesEditorState {
   #lastAction = '';
   #pendingEdit: StartEditingOptions | null = null;
   readonly #deviceId: string;
+  #hasSeed = false;
 
   slides = $state.raw<Slide[]>([]);
   themeId = $state(DEFAULT_THEME);
-  /** Goes up with every change to the deck, for values worked out from the Yjs document directly. */
+  /** Goes up with structural changes to the deck. */
   revision = $state(0);
+  /** Goes up when speaker notes or slide list change. */
+  notesRevision = $state(0);
+  /** Goes up when text content changes, for outside-editor formatting state. */
+  contentRevision = $state(0);
   canUndo = $state(false);
   canRedo = $state(false);
 
@@ -103,11 +107,20 @@ export class SlidesEditorState {
   tool = $state.raw<Tool | null>(null);
 
   readonly theme: Theme = $derived(themeById(this.themeId));
-  readonly current: Slide | null = $derived(this.slides.find(slide => slide.id === this.currentId) ?? this.slides[0] ?? null);
-  readonly currentIndex: number = $derived(this.current ? this.slides.indexOf(this.current) : -1);
+  readonly currentIndex: number = $derived.by(() => {
+    if (!this.slides.length) return -1;
+    if (this.currentId) {
+      const idx = this.slides.findIndex(slide => slide.id === this.currentId);
+      if (idx >= 0) return idx;
+    }
+    return 0;
+  });
+  readonly current: Slide | null = $derived(this.currentIndex >= 0 ? this.slides[this.currentIndex] ?? null : null);
   readonly palette: Palette = $derived(paletteFor(this.theme, this.current?.layout ?? 'blank'));
+  readonly pickedSet: ReadonlySet<string> = $derived(new Set(this.pickedSlides));
+  readonly selectionSet: ReadonlySet<string> = $derived(new Set(this.selection));
   readonly selected: SlideElement[] = $derived(
-    this.current ? this.current.elements.filter(element => this.selection.includes(element.id)) : [],
+    this.current && this.selection.length ? this.current.elements.filter(element => this.selectionSet.has(element.id)) : [],
   );
   readonly editing: SlideElement | null = $derived(
     this.current?.elements.find(element => element.id === this.editingId) ?? null,
@@ -171,57 +184,54 @@ export class SlidesEditorState {
   };
 
   readonly #onSlidesChanged = (events: Array<Y.YEvent<Y.AbstractType<unknown>>>, transaction: Y.Transaction): void => {
-    const changed = new Set<string>();
-    for (const event of events) {
-      if (event.target === this.deck.slides) {
-        for (const key of event.changes.keys.keys()) changed.add(key);
-      } else if (typeof event.path[0] === 'string') {
-        changed.add(event.path[0]);
-      }
-    }
-    this.#read(changed);
-    if (transaction.origin !== SEED_ORIGIN) this.#settleSeed();
+    const { structural, touched, notesChanged, contentChanged } = classifySlideEvents(this.deck.slides, events);
+    if (structural.size > 0) this.#read(structural);
+    if (notesChanged) this.notesRevision += 1;
+    if (contentChanged) this.contentRevision += 1;
+    if (this.#hasSeed && transaction.origin !== SEED_ORIGIN) this.#settleSeed();
     // Undoing something on another slide shows that slide.
-    if (transaction.origin === this.#undo && changed.size > 0 && !(this.currentId && changed.has(this.currentId))) {
-      const target = this.slides.find(slide => changed.has(slide.id));
+    if (transaction.origin === this.#undo && touched.size > 0 && !(this.currentId && touched.has(this.currentId))) {
+      const target = this.slides.find(slide => touched.has(slide.id));
       if (target) this.goTo(target.id);
     }
   };
 
   /** Reads the slides named in `changed` again (all of them when null) and keeps the rest. */
   #read(changed: Set<string> | null): void {
-    const previous = new Map(this.slides.map(slide => [slide.id, slide]));
-    let next: Slide[];
-    if (changed === null) {
-      next = this.deck.readSlides().map(slide => reuse(previous.get(slide.id), slide));
-    } else {
-      next = [];
-      for (const [id, slide] of previous) {
-        if (!changed.has(id)) next.push(slide);
-      }
-      for (const id of changed) {
-        const slide = this.deck.readSlide(id);
-        if (slide) next.push(reuse(previous.get(id), slide));
-      }
-      next.sort(comparePositions);
-    }
+    const oldSlides = this.slides;
     const oldIndex = this.currentIndex;
-    if (next.length !== this.slides.length || next.some((slide, index) => slide !== this.slides[index])) this.slides = next;
+    const next = mergeSlides(this.deck, oldSlides, changed);
+    if (next === oldSlides && changed !== null) {
+      this.revision += 1;
+      return;
+    }
+    if (next !== oldSlides && (next.length !== oldSlides.length || next.some((slide, index) => slide !== oldSlides[index]))) {
+      this.slides = next;
+    }
+    this.#hasSeed = next.some(slide => slide.seed);
     this.revision += 1;
 
     // Keep pointing at things that still exist.
-    if (!this.currentId || !next.some(slide => slide.id === this.currentId)) {
+    const currentSlide = this.currentId ? next.find(slide => slide.id === this.currentId) : undefined;
+    if (!currentSlide) {
       this.currentId = next[Math.min(Math.max(oldIndex, 0), next.length - 1)]?.id ?? null;
       this.pickedSlides = this.currentId ? [this.currentId] : [];
       this.selection = [];
       this.editingId = null;
     } else {
-      const picked = this.pickedSlides.filter(id => next.some(slide => slide.id === id));
-      if (picked.length !== this.pickedSlides.length) this.pickedSlides = picked.length ? picked : [this.currentId];
-      const elements = next.find(slide => slide.id === this.currentId)?.elements ?? [];
-      const selection = this.selection.filter(id => elements.some(element => element.id === id));
-      if (selection.length !== this.selection.length) this.selection = selection;
-      if (this.editingId && !elements.some(element => element.id === this.editingId)) this.editingId = null;
+      if (this.pickedSlides.length > 1 || this.pickedSlides[0] !== this.currentId) {
+        const slideIds = new Set(next.map(slide => slide.id));
+        const picked = this.pickedSlides.filter(id => slideIds.has(id));
+        if (picked.length !== this.pickedSlides.length) this.pickedSlides = picked.length ? picked : [this.currentId!];
+      }
+      if (this.selection.length > 0 || this.editingId) {
+        const elementIds = new Set(currentSlide.elements.map(element => element.id));
+        if (this.selection.length > 0) {
+          const selection = this.selection.filter(id => elementIds.has(id));
+          if (selection.length !== this.selection.length) this.selection = selection;
+        }
+        if (this.editingId && !elementIds.has(this.editingId)) this.editingId = null;
+      }
     }
   }
 
@@ -775,9 +785,11 @@ export class SlidesEditorState {
 
   /** The mark is on: under the cursor while typing, otherwise on all the text of every selected box. */
   markActive(mark: TextMark): boolean {
-    void this.editorTick;
-    void this.revision;
-    if (this.textEditor && this.editingId) return this.textEditor.isActive(mark);
+    if (this.textEditor && this.editingId) {
+      void this.editorTick;
+      return this.textEditor.isActive(mark);
+    }
+    void this.contentRevision;
     const boxes = this.selectedText;
     return boxes.length > 0 && !!this.currentId && boxes.every(element => this.deck.allTextHasMark(this.currentId!, element.id, mark, this.#pickedFor(element)));
   }
@@ -942,14 +954,16 @@ export class SlidesEditorState {
     if (!this.canEdit) return;
     if (payload.slides?.length) {
       this.stopEditing();
-      let after = this.currentId;
-      const ids = this.#act(() => this.deck.transact(() => payload.slides!.map((slide) => {
-        const id = this.deck.addSlide(typeof slide.layout === 'string' ? slide.layout : 'blank', (slide.elements ?? []) as ElementInit[], after, slide.background);
-        if (slide.notes) this.deck.setNotes(id, String(slide.notes));
-        if (slide.transition || slide.build) this.deck.setSlideMotion([id], { transition: readTransition(slide.transition), build: slide.build === true });
-        after = id;
-        return id;
-      })));
+      const after = this.currentId;
+      const ids = this.#act(() => this.deck.transact(() => {
+        const keys = this.deck.slideKeysAfter(after, payload.slides!.length);
+        return payload.slides!.map((slide, index) => {
+          const id = this.deck.addSlide(typeof slide.layout === 'string' ? slide.layout : 'blank', (slide.elements ?? []) as ElementInit[], after, slide.background, null, keys[index]);
+          if (slide.notes) this.deck.setNotes(id, String(slide.notes));
+          if (slide.transition || slide.build) this.deck.setSlideMotion([id], { transition: readTransition(slide.transition), build: slide.build === true });
+          return id;
+        });
+      }));
       if (ids.length) {
         this.goTo(ids[ids.length - 1]!);
         this.pickedSlides = ids;

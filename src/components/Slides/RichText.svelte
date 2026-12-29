@@ -11,8 +11,10 @@
     onDrawn?: () => void;
     /** While presenting a slide that builds: how many of its points are shown so far. All when undefined. */
     reveal?: number;
+    /** Coalesce subsequent live redraws onto an animation frame (used for thumbnails). */
+    defer?: boolean;
   }
-  let { fragment, onDrawn, reveal }: Props = $props();
+  let { fragment, onDrawn, reveal, defer = false }: Props = $props();
 
   let container: HTMLElement | undefined = $state();
   let shown: number | undefined;
@@ -31,17 +33,30 @@
   $effect(() => {
     const target = container;
     const source = fragment;
+    const deferred = defer;
     if (!target) return;
+    let raf = 0;
     const draw = () => {
+      raf = 0;
       renderRichText(source, target);
       untrack(() => {
         if (reveal !== undefined) showPoints(target, reveal, false);
         onDrawn?.();
       });
     };
+    const onMutate = () => {
+      if (!deferred) {
+        draw();
+      } else if (!raf) {
+        raf = requestAnimationFrame(draw);
+      }
+    };
     draw();
-    source.observeDeep(draw);
-    return () => source.unobserveDeep(draw);
+    source.observeDeep(onMutate);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      source.unobserveDeep(onMutate);
+    };
   });
 
   $effect(() => {

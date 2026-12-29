@@ -121,8 +121,8 @@
     moreBefore = bar.scrollLeft > 1;
     moreAfter = bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 1;
     if (narrow) return;
-    const wide = [...bar.querySelectorAll<HTMLElement>('.slide-wide > *')].reduce((sum, button) => sum + button.offsetWidth + 2, 0);
     if (!folded) {
+      const wide = [...bar.querySelectorAll<HTMLElement>('.slide-wide > *')].reduce((sum, button) => sum + button.offsetWidth + 2, 0);
       if (wide > 0) unfoldedWidth = wide;
       if (bar.scrollWidth > bar.clientWidth + 1) folded = true;
       return;
@@ -136,13 +136,24 @@
   $effect(() => {
     const row = bar;
     if (!row) return;
-    const resized = new ResizeObserver(measureOverflow);
+    let queued = false;
+    let stopped = false;
+    const scheduleMeasure = () => {
+      if (queued || stopped) return;
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        if (!stopped) measureOverflow();
+      });
+    };
+    const resized = new ResizeObserver(scheduleMeasure);
     resized.observe(row);
     // Buttons come and go with what is selected.
-    const changed = new MutationObserver(measureOverflow);
+    const changed = new MutationObserver(scheduleMeasure);
     changed.observe(row, { childList: true, subtree: true });
     measureOverflow();
     return () => {
+      stopped = true;
       resized.disconnect();
       changed.disconnect();
     };

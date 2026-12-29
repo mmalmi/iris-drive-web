@@ -21,8 +21,12 @@
     editorState?: SlidesEditorState;
     /** While presenting: how many steps of the slide's build have been taken. Everything shows when undefined. */
     step?: number;
+    /** Coalesce live text redraws onto animation frames (thumbnails). */
+    defer?: boolean;
+    /** Defer offscreen image decoding and loading (thumbnails / stacks). */
+    lazyImages?: boolean;
   }
-  let { slide, theme, urls, width, overrides, editorState, step }: Props = $props();
+  let { slide, theme, urls, width, overrides, editorState, step, defer = false, lazyImages = false }: Props = $props();
 
   let plan = $derived(step === undefined ? null : buildPlan(slide));
 
@@ -56,8 +60,9 @@
           layout={slide.layout}
           {urls}
           {editorState}
-          revision={editorState?.revision}
           reveal={offset === undefined || step === undefined ? undefined : step - offset}
+          {defer}
+          {lazyImages}
         />
       {/if}
     {/each}
@@ -70,6 +75,7 @@
     position: relative;
     overflow: clip;
     flex: none;
+    contain: strict;
   }
 
   .slide-surface {
@@ -78,12 +84,20 @@
     top: 0;
     transform-origin: 0 0;
     overflow: clip;
+    contain: strict;
     /* Slides keep their own colours whatever the app's colour scheme. */
     color-scheme: light;
     text-rendering: geometricPrecision;
     -webkit-font-smoothing: antialiased;
     user-select: none;
     -webkit-user-select: none;
+  }
+
+  @media print {
+    .slide-box,
+    .slide-surface {
+      contain: none;
+    }
   }
 
   .slide-surface :global(.el) {

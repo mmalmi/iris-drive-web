@@ -41,7 +41,24 @@
   let index = $derived(run.index);
   let ended = $derived(run.ended);
   let slide = $derived(run.slide);
+  let following = $derived(run.following);
   let slideWidth = $derived(Math.min(width, height * 16 / 9));
+
+  // Warm the next slide's pictures while the current one is on screen so advancing shows them at once.
+  const preloaded: Record<string, true> = Object.create(null);
+  $effect(() => {
+    const nextSlide = following;
+    if (!nextSlide) return;
+    for (const element of nextSlide.elements) {
+      if (element.type !== 'image' || !element.src) continue;
+      const url = urls.get(element.src);
+      if (!url || preloaded[url]) continue;
+      preloaded[url] = true;
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = url;
+    }
+  });
 
   const show = (target: number) => run.go(target);
 

@@ -40,7 +40,21 @@ export function richTextToPlain(fragment: Y.XmlFragment | undefined | null): str
 }
 
 export function richTextIsEmpty(fragment: Y.XmlFragment | undefined | null): boolean {
-  return richTextToPlain(fragment).trim() === '';
+  if (!fragment || fragment.length === 0) return true;
+  const hasNonSpace = (node: Y.XmlFragment | Y.XmlElement): boolean => {
+    for (const child of node.toArray()) {
+      if (child instanceof Y.XmlText) {
+        if (child.length === 0) continue;
+        for (const part of child.toDelta() as Array<{ insert: unknown }>) {
+          if (typeof part.insert === 'string' && /\S/.test(part.insert)) return true;
+        }
+      } else if (child instanceof Y.XmlElement && child.nodeName !== 'hardBreak') {
+        if (child.length > 0 && hasNonSpace(child)) return true;
+      }
+    }
+    return false;
+  };
+  return !hasNonSpace(fragment);
 }
 
 /** Paragraph nodes for plain text, one per line. */

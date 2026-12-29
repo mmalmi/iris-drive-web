@@ -1,7 +1,7 @@
 <script lang="ts">
   /** The whole deck, one slide under the other, for reading on a phone. A tap on a slide presents from it. */
-  import type { Slide } from '../../lib/slides/model';
-  import type { Theme } from '../../lib/slides/themes';
+  import { SLIDE_HEIGHT, SLIDE_WIDTH, type Slide } from '../../lib/slides/model';
+  import { paletteFor, resolveColour, type Theme } from '../../lib/slides/themes';
   import SlideView from './SlideView.svelte';
 
   interface Props {
@@ -12,14 +12,49 @@
   }
   let { slides, theme, urls, onPresent }: Props = $props();
 
+  const WINDOW_THRESHOLD = 12;
+  const OVERSCAN = 3;
+
+  let scroller: HTMLElement | undefined = $state();
   let width = $state(0);
+  let viewportHeight = $state(0);
+  let scrollTop = $state(0);
+
+  let slideWidth = $derived(Math.max(0, width - 24));
+  let slideHeight = $derived(slideWidth * SLIDE_HEIGHT / SLIDE_WIDTH);
+  let pitch = $derived(slideHeight + 12);
+  let windowStart = $derived(
+    slides.length <= WINDOW_THRESHOLD ? 0 : Math.max(0, Math.floor(scrollTop / Math.max(1, pitch)) - OVERSCAN),
+  );
+  let windowEnd = $derived(
+    slides.length <= WINDOW_THRESHOLD
+      ? slides.length - 1
+      : Math.min(slides.length - 1, Math.ceil((scrollTop + Math.max(viewportHeight, 800)) / Math.max(1, pitch)) + OVERSCAN),
+  );
+
+  function placeholderBg(slide: Slide): string {
+    const palette = paletteFor(theme, slide.layout);
+    return resolveColour(slide.background, palette) ?? palette.background;
+  }
 </script>
 
-<div class="stack" bind:clientWidth={width} data-testid="slide-stack" data-scrollable>
+<div
+  class="stack"
+  bind:this={scroller}
+  bind:clientWidth={width}
+  bind:clientHeight={viewportHeight}
+  onscroll={() => { if (scroller) scrollTop = scroller.scrollTop; }}
+  data-testid="slide-stack"
+  data-scrollable
+>
   {#each slides as slide, index (slide.id)}
     <button class="page" onclick={() => onPresent(slide.id)} aria-label="Present from slide {index + 1}" data-testid="stack-slide" data-slide-anchor={slide.id}>
-      {#if width > 0}
-        <SlideView {slide} {theme} {urls} width={width - 24} />
+      {#if slideWidth > 0}
+        {#if index >= windowStart && index <= windowEnd}
+          <SlideView {slide} {theme} {urls} width={slideWidth} defer lazyImages />
+        {:else}
+          <div style:width="{slideWidth}px" style:height="{slideHeight}px" style:background={placeholderBg(slide)}></div>
+        {/if}
       {/if}
       <span class="number">{index + 1}</span>
     </button>

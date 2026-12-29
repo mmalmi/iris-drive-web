@@ -15,18 +15,30 @@
     palette: Palette;
     style: TextStyle;
     editorState?: SlidesEditorState;
+    defer?: boolean;
   }
-  let { element, palette, style, editorState }: Props = $props();
+  let { element, palette, style, editorState, defer = false }: Props = $props();
 
+  // Primitive / reference-stable deriveds prevent moving a table (x, y) from recomputing edges or SVG lines.
   let table = $derived(element.table!);
-  let edges = $derived(lineEdges(table, element.w, element.h));
-  let line = $derived(resolveColour(element.stroke, palette, palette.muted));
-  let lineWidth = $derived(element.strokeWidth ?? 1.5);
-  let editingCell = $derived(editorState && editorState.editingId === element.id ? editorState.editingCell : null);
+  let tableId = $derived(element.id);
+  let tableW = $derived(element.w);
+  let tableH = $derived(element.h);
+  let tableStroke = $derived(element.stroke);
+  let tableStrokeWidth = $derived(element.strokeWidth);
+  let tableHeader = $derived(!!element.header);
+  let tableColor = $derived(element.color);
+  let styleColor = $derived(style.color);
+  let styleValign = $derived(style.valign);
+
+  let edges = $derived(lineEdges(table, tableW, tableH));
+  let line = $derived(resolveColour(tableStroke, palette, palette.muted));
+  let lineWidth = $derived(tableStrokeWidth ?? 1.5);
+  let editingCell = $derived(editorState && editorState.editingId === tableId ? editorState.editingCell : null);
   /** Cells picked together, to fill, merge or clear at once. */
   let picked = $derived.by(() => {
     const range = editorState?.cellRange;
-    if (!range || range.id !== element.id) return null;
+    if (!range || range.id !== tableId) return null;
     const rect = editorState!.pickedRect;
     return rect ? new Set(rectKeys(table, rect)) : null;
   });
@@ -35,9 +47,9 @@
   function look(key: string, header: boolean): { fill: string | null; color: string } {
     const own = resolveColour(table.cells.get(key)?.fill, palette);
     const fill = own ?? (header ? palette.accent : null);
-    if (!fill) return { fill: null, color: style.color };
+    if (!fill) return { fill: null, color: styleColor };
     if (!own && header) return { fill, color: palette.onAccent };
-    return { fill, color: element.color ? style.color : readableOn(fill, palette) };
+    return { fill, color: tableColor ? styleColor : readableOn(fill, palette) };
   }
 
   let fallback = $derived<CellBorder | null>(line ? { width: lineWidth, colour: line } : null);
@@ -87,7 +99,7 @@
       {@const key = cellKey(row.id, col.id)}
       {#if !table.covered.has(key)}
         {@const block = table.merges.get(key)}
-        {@const header = r === 0 && !!element.header}
+        {@const header = r === 0 && tableHeader}
         {@const seen = look(key, header)}
         {@const rows = block?.rows ?? 1}
         {@const cols = block?.cols ?? 1}
@@ -100,15 +112,16 @@
           width={edges.xs[c + cols]! - edges.xs[c]!}
           height={edges.ys[r + rows]! - edges.ys[r]!}
           area="{r + 1} / {c + 1} / span {rows} / span {cols}"
-          valign={style.valign}
+          valign={styleValign}
           editing={editingCell === key}
           picked={!!picked?.has(key)}
           {editorState}
+          {defer}
         />
       {/if}
     {/each}
   {/each}
-  <svg class="el-table-lines" width={element.w} height={element.h} aria-hidden="true">
+  <svg class="el-table-lines" width={tableW} height={tableH} aria-hidden="true">
     {#each segments as segment, index (index)}
       <line x1={segment.x1} y1={segment.y1} x2={segment.x2} y2={segment.y2} stroke={segment.colour} stroke-width={segment.width} stroke-linecap="square" />
     {/each}

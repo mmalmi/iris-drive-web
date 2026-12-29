@@ -1,3 +1,21 @@
+<script lang="ts" module>
+  type OverlayModule = typeof import('./Overlay.svelte');
+  let loadedOverlay: OverlayModule['default'] | null = null;
+  let loadingOverlay: Promise<OverlayModule['default']> | null = null;
+
+  /** Loaded beside the deck for editors and never for read-only viewers. */
+  export function loadOverlay(): Promise<OverlayModule['default']> {
+    loadingOverlay ??= import('./Overlay.svelte').then(
+      mod => (loadedOverlay = mod.default),
+      (error: unknown) => {
+        loadingOverlay = null;
+        throw error;
+      },
+    );
+    return loadingOverlay;
+  }
+</script>
+
 <script lang="ts">
   /**
    * The slide being worked on, scaled to fit, with everything done by hand on
@@ -32,10 +50,9 @@
     type Handle,
     type Point,
   } from '../../lib/slides/geometry';
-  import { TEXT_PAD_Y } from '../../lib/slides/fitText';
+  import { TEXT_PAD_Y, flushFits } from '../../lib/slides/fitText';
   import type { SlidesEditorState } from '../../lib/slides/editorState.svelte';
   import SlideView from './SlideView.svelte';
-  import Overlay from './Overlay.svelte';
   import PresenceOutlines from './PresenceOutlines.svelte';
   import type { PresenceState } from '../../lib/yjs/presence.svelte';
   import { writePng } from '../../lib/pictures';
@@ -64,17 +81,18 @@
     });
   }
 
+  type CachedSnap = ReturnType<typeof snapLines>;
   type Drag =
-    | { kind: 'move'; start: Point; frames: Record<string, Frame>; moved: boolean; clicked: string | null; wasSelected: boolean; cell: string | null }
-    | { kind: 'resize'; start: Point; id: string; frame: Frame; handle: Handle; moved: boolean }
+    | { kind: 'move'; start: Point; frames: Record<string, Frame>; startBox: Box | null; snap: CachedSnap; moved: boolean; clicked: string | null; wasSelected: boolean; cell: string | null }
+    | { kind: 'resize'; start: Point; id: string; frame: Frame; isImage: boolean; snap: CachedSnap; handle: Handle; moved: boolean }
     | { kind: 'rotate'; id: string; frame: Frame; moved: boolean }
-    | { kind: 'line-end'; id: string; frame: Frame; end: 'start' | 'end'; moved: boolean }
+    | { kind: 'line-end'; id: string; frame: Frame; snap: CachedSnap; end: 'start' | 'end'; moved: boolean }
     | { kind: 'group-resize'; start: Point; frames: Record<string, GroupFrame>; box: Box; handle: Handle; moved: boolean }
     | { kind: 'group-rotate'; frames: Record<string, GroupFrame>; box: Box; from: number; moved: boolean }
-    | { kind: 'draw'; start: Point; moved: boolean }
+    | { kind: 'draw'; start: Point; snap: CachedSnap; moved: boolean }
     | { kind: 'marquee'; start: Point; added: string[]; moved: boolean }
     /** The line between two columns or rows of a table, or its right or bottom edge: `index` counts lines from the first. */
-    | { kind: 'table-line'; id: string; axis: 'cols' | 'rows'; index: number; start: Point; lengths: number[] | null; moved: boolean }
+    | { kind: 'table-line'; id: string; axis: 'cols' | 'rows'; index: number; start: Point; origin: { x: number; y: number; w: number; h: number }; table: NonNullable<SlideElement['table']>; baseLengths: number[]; lengths: number[] | null; moved: boolean }
     /** Picking cells of a table by dragging across them. */
     | { kind: 'cells'; id: string; anchor: string; focus: string; moved: boolean; captured: boolean };
 
@@ -82,6 +100,7 @@
   let stageWidth = $state(0);
   let stageHeight = $state(0);
   let drag = $state.raw<Drag | null>(null);
+  let dragRect: DOMRect | null = null;
   let overrides = $state.raw<Record<string, ElementOverride>>({});
   let guides = $state.raw<Guide[]>([]);
   let marquee = $state.raw<Box | null>(null);
@@ -98,6 +117,13 @@
 
   let slide = $derived(editorState.current);
   let canEdit = $derived(editorState.canEdit);
+  let OverlayComponent = $state.raw<OverlayModule['default'] | null>(loadedOverlay);
+  $effect(() => {
+    if (!canEdit || OverlayComponent) return;
+    void loadOverlay().then((mod) => {
+      OverlayComponent = mod;
+    }).catch(() => undefined);
+  });
   let tool = $derived(canEdit ? editorState.tool : null);
   let margin = $derived(stageWidth < 640 ? 10 : 28);
   let scale = $derived(Math.max(0.05, fitScale(stageWidth, stageHeight, SLIDE_WIDTH, SLIDE_HEIGHT, margin)));
@@ -123,6 +149,7 @@
   // The editor asks how tall a box's text is, to give it room after its width or its text's size changed.
   $effect(() => {
     editorState.measureText = (id) => {
+      flushFits();
       const inner = stage?.querySelector<HTMLElement>(`[data-el="${id}"] .el-text-inner`);
       return inner ? inner.offsetHeight + TEXT_PAD_Y * 2 : null;
     };
@@ -131,9 +158,9 @@
     };
   });
 
-  function toSlide(event: { clientX: number; clientY: number }): Point {
-    const rect = stage!.getBoundingClientRect();
-    return { x: (event.clientX - rect.left - left) / scale, y: (event.clientY - rect.top - top) / scale };
+  function toSlide(event: { clientX: number; clientY: number }, rect?: DOMRect | null): Point {
+    const bounds = rect ?? stage!.getBoundingClientRect();
+    return { x: (event.clientX - bounds.left - left) / scale, y: (event.clientY - bounds.top - top) / scale };
   }
 
   function elementAt(target: EventTarget | null): string | null {
@@ -141,7 +168,12 @@
   }
 
   function otherBoxes(): Box[] {
-    return (slide?.elements ?? []).filter(element => !editorState.selection.includes(element.id)).map(frameBox);
+    const selected = editorState.selectionSet;
+    return (slide?.elements ?? []).filter(element => !selected.has(element.id)).map(frameBox);
+  }
+
+  function currentSnapLines(): CachedSnap {
+    return snapLines(otherBoxes(), SLIDE_WIDTH, SLIDE_HEIGHT);
   }
 
   function frameOf(element: SlideElement): Frame {
@@ -157,7 +189,9 @@
   function onPointerDown(event: PointerEvent): void {
     if (!stage || !slide || event.button !== 0) return;
     const target = event.target as HTMLElement;
-    const point = toSlide(event);
+    const bounds = stage.getBoundingClientRect();
+    dragRect = bounds;
+    const point = toSlide(event, bounds);
 
     if (!canEdit) {
       // Looking only: a swipe turns the page.
@@ -192,8 +226,9 @@
 
     if (tool) {
       editorState.select([]);
-      const snap = event.metaKey || event.ctrlKey ? null : snapPoint(point, snapLines(otherBoxes(), SLIDE_WIDTH, SLIDE_HEIGHT), SNAP_DISTANCE / scale);
-      drag = { kind: 'draw', start: snap ? { x: point.x + snap.dx, y: point.y + snap.dy } : point, moved: false };
+      const lines = currentSnapLines();
+      const snap = event.metaKey || event.ctrlKey ? null : snapPoint(point, lines, SNAP_DISTANCE / scale);
+      drag = { kind: 'draw', start: snap ? { x: point.x + snap.dx, y: point.y + snap.dy } : point, snap: lines, moved: false };
       return;
     }
 
@@ -209,8 +244,24 @@
       return;
     }
 
-    if (handle && single && (handle.startsWith('col:') || handle.startsWith('row:'))) {
-      drag = { kind: 'table-line', id: single.id, axis: handle.startsWith('col:') ? 'cols' : 'rows', index: Number(handle.slice(4)), start: point, lengths: null, moved: false };
+    if (handle && single && (handle.startsWith('col:') || handle.startsWith('row:')) && single.table) {
+      const axis = handle.startsWith('col:') ? 'cols' : 'rows';
+      const { xs, ys } = lineEdges(single.table, single.w, single.h);
+      const edges = axis === 'cols' ? xs : ys;
+      const list = axis === 'cols' ? single.table.cols : single.table.rows;
+      const baseLengths = list.map((_line, index) => edges[index + 1]! - edges[index]!);
+      drag = {
+        kind: 'table-line',
+        id: single.id,
+        axis,
+        index: Number(handle.slice(4)),
+        start: point,
+        origin: { x: single.x, y: single.y, w: single.w, h: single.h },
+        table: single.table,
+        baseLengths,
+        lengths: null,
+        moved: false,
+      };
       return;
     }
 
@@ -220,15 +271,15 @@
       } else if (handle === 'rotate') {
         drag = { kind: 'rotate', id: single.id, frame: frameOf(single), moved: false };
       } else if (handle === 'start' || handle === 'end') {
-        drag = { kind: 'line-end', id: single.id, frame: frameOf(single), end: handle, moved: false };
+        drag = { kind: 'line-end', id: single.id, frame: frameOf(single), snap: currentSnapLines(), end: handle, moved: false };
       } else {
-        drag = { kind: 'resize', start: point, id: single.id, frame: frameOf(single), handle: handle as Handle, moved: false };
+        drag = { kind: 'resize', start: point, id: single.id, frame: frameOf(single), isImage: single.type === 'image', snap: currentSnapLines(), handle: handle as Handle, moved: false };
       }
       return;
     }
 
     if (id) {
-      const wasSelected = editorState.selection.includes(id);
+      const wasSelected = editorState.selectionSet.has(id);
       if (cell && single?.id === id && single.table) {
         // In a table already selected, a drag picks cells and Shift and a click picks up to the cell clicked.
         if (event.shiftKey) {
@@ -257,14 +308,19 @@
 
   function beginMove(point: Point, clicked: string | null, wasSelected: boolean, cell: string | null = null): void {
     const frames: Record<string, Frame> = {};
-    for (const element of editorState.selected) frames[element.id] = frameOf(element);
-    drag = { kind: 'move', start: point, frames, moved: false, clicked, wasSelected, cell };
+    const boxes: Box[] = [];
+    for (const element of editorState.selected) {
+      const frame = frameOf(element);
+      frames[element.id] = frame;
+      boxes.push(frameBox(frame));
+    }
+    drag = { kind: 'move', start: point, frames, startBox: unionBox(boxes), snap: currentSnapLines(), moved: false, clicked, wasSelected, cell };
   }
 
   function onPointerMove(event: PointerEvent): void {
     const current = drag;
     if (!current || !slide) return;
-    const point = toSlide(event);
+    const point = toSlide(event, dragRect);
     const threshold = SNAP_DISTANCE / scale;
     const free = event.metaKey || event.ctrlKey;
     const far = (from: Point) => Math.hypot(point.x - from.x, point.y - from.y) * scale >= DRAG_START;
@@ -289,15 +345,11 @@
       return;
     }
     if (current.kind === 'table-line') {
-      const element = slide.elements.find(candidate => candidate.id === current.id);
-      const table = element?.table;
-      if (!element || !table) return;
+      const table = current.table;
       current.moved = true;
       const cols = current.axis === 'cols';
-      const { xs, ys } = lineEdges(table, element.w, element.h);
-      const edges = cols ? xs : ys;
       const list = cols ? table.cols : table.rows;
-      const lengths = list.map((_line, index) => edges[index + 1]! - edges[index]!);
+      const lengths = current.baseLengths.slice();
       const least = cols ? 24 : 20;
       const delta = cols ? point.x - current.start.x : point.y - current.start.y;
       const at = current.index;
@@ -316,8 +368,8 @@
       const sized = list.map((line, index) => ({ ...line, size: lengths[index]! }));
       const edge = lengths.slice(0, at).reduce((total, length) => total + length, 0);
       guides = [cols
-        ? { axis: 'x', pos: element.x + edge, from: element.y - 12, to: element.y + element.h + 12 }
-        : { axis: 'y', pos: element.y + edge, from: element.x - 12, to: element.x + element.w + 12 }];
+        ? { axis: 'x', pos: current.origin.x + edge, from: current.origin.y - 12, to: current.origin.y + current.origin.h + 12 }
+        : { axis: 'y', pos: current.origin.y + edge, from: current.origin.x - 12, to: current.origin.x + current.origin.w + 12 }];
       overrides = { [current.id]: { table: { ...table, [current.axis]: sized }, ...(trade ? {} : cols ? { w: sum } : { h: sum }) } };
       return;
     }
@@ -331,11 +383,11 @@
         if (Math.abs(dx) > Math.abs(dy)) dy = 0;
         else dx = 0;
       }
-      const box = unionBox(Object.values(current.frames).map(frameBox));
+      const box = current.startBox;
       guides = [];
       if (box && !free) {
         const moved = { left: box.left + dx, right: box.right + dx, top: box.top + dy, bottom: box.bottom + dy };
-        const snap = snapMove(moved, snapLines(otherBoxes(), SLIDE_WIDTH, SLIDE_HEIGHT), threshold);
+        const snap = snapMove(moved, current.snap, threshold);
         dx += snap.dx;
         dy += snap.dy;
         guides = snap.guides;
@@ -347,17 +399,16 @@
       current.moved = true;
       let dx = point.x - current.start.x;
       let dy = point.y - current.start.y;
-      const element = slide.elements.find(candidate => candidate.id === current.id);
       // Pictures keep their proportions unless Shift says otherwise; everything else the other way round.
       const corner = current.handle.length === 2;
-      const keepRatio = element?.type === 'image' ? corner && !event.shiftKey : event.shiftKey;
+      const keepRatio = current.isImage ? corner && !event.shiftKey : event.shiftKey;
       guides = [];
       if (!free && !keepRatio && !event.altKey && current.frame.rot % 360 === 0) {
         const frame = current.frame;
         const snap = snapPoint({
           x: current.handle.includes('e') ? frame.x + frame.w + dx : current.handle.includes('w') ? frame.x + dx : undefined,
           y: current.handle.includes('s') ? frame.y + frame.h + dy : current.handle.includes('n') ? frame.y + dy : undefined,
-        }, snapLines(otherBoxes(), SLIDE_WIDTH, SLIDE_HEIGHT), threshold);
+        }, current.snap, threshold);
         dx += snap.dx;
         dy += snap.dy;
         guides = snap.guides;
@@ -371,7 +422,7 @@
       current.moved = true;
       const frame = current.frame;
       const fixed = current.end === 'end' ? { x: frame.x, y: frame.y } : { x: frame.x + frame.w, y: frame.y + frame.h };
-      const freeEnd = lineEnd(fixed, point, event);
+      const freeEnd = lineEnd(fixed, point, event, current.snap);
       overrides = {
         [current.id]: current.end === 'end'
           ? { w: freeEnd.x - fixed.x, h: freeEnd.y - fixed.y }
@@ -394,13 +445,13 @@
       if (!current.moved && !far(current.start)) return;
       current.moved = true;
       if (tool?.kind === 'line') {
-        const end = lineEnd(current.start, point, event);
+        const end = lineEnd(current.start, point, event, current.snap);
         sketch = { x: current.start.x, y: current.start.y, w: end.x - current.start.x, h: end.y - current.start.y, rot: 0 };
       } else {
         guides = [];
         let corner = point;
         if (!free && !event.shiftKey) {
-          const snap = snapPoint(point, snapLines(otherBoxes(), SLIDE_WIDTH, SLIDE_HEIGHT), threshold);
+          const snap = snapPoint(point, current.snap, threshold);
           corner = { x: point.x + snap.dx, y: point.y + snap.dy };
           guides = snap.guides;
         }
@@ -412,7 +463,11 @@
       const box = boxFromPoints(current.start, point);
       marquee = box;
       const inside = slide.elements.filter(element => boxesOverlap(box, frameBox(element))).map(element => element.id);
-      editorState.select([...new Set([...current.added, ...inside])]);
+      const nextSelection = current.added.length ? [...new Set([...current.added, ...inside])] : inside;
+      const prev = editorState.selection;
+      if (nextSelection.length !== prev.length || nextSelection.some((id, index) => prev[index] !== id)) {
+        editorState.select(nextSelection);
+      }
     }
   }
 
@@ -420,7 +475,7 @@
    * Where the free end of a line goes: held to 15° steps with Shift;
    * otherwise level or upright when it nearly is, and drawn to nearby lines.
    */
-  function lineEnd(fixed: Point, point: Point, event: PointerEvent): Point {
+  function lineEnd(fixed: Point, point: Point, event: PointerEvent, lines: CachedSnap): Point {
     guides = [];
     if (event.shiftKey) return constrainLineEnd(fixed, point);
     if (event.metaKey || event.ctrlKey) return point;
@@ -429,7 +484,7 @@
     const upright = !level && Math.abs(point.x - fixed.x) <= threshold;
     const snap = snapPoint(
       { x: upright ? undefined : point.x, y: level ? undefined : point.y },
-      snapLines(otherBoxes(), SLIDE_WIDTH, SLIDE_HEIGHT),
+      lines,
       threshold,
     );
     guides = snap.guides;
@@ -437,6 +492,7 @@
   }
 
   function onPointerUp(event: PointerEvent): void {
+    dragRect = null;
     if (swipe) {
       const dx = event.clientX - swipe.x;
       const dy = event.clientY - swipe.y;
@@ -566,8 +622,8 @@
         <PresenceOutlines {slide} {others} {scale} />
       {/if}
 
-      {#if canEdit}
-        <Overlay {shown} {single} {groupBox} {turning} {guides} {sketch} {tool} {marquee} {scale} {width} {height} {editing} />
+      {#if canEdit && OverlayComponent}
+        <OverlayComponent {shown} {single} {groupBox} {turning} {guides} {sketch} {tool} {marquee} {scale} {width} {height} {editing} />
       {/if}
     </div>
   {/if}

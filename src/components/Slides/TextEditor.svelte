@@ -45,23 +45,40 @@
       onTab: back => editorState.editNext(back),
     });
     // The text is laid out in slide units whatever the zoom, so its height is too.
+    const box = host.closest<HTMLElement>('.el-text');
+    let cachedPadY: number | null = null;
+    const padY = () => {
+      if (!box) return 0;
+      if (box.style.padding) {
+        const style = getComputedStyle(box);
+        return Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom);
+      }
+      if (cachedPadY === null) {
+        const style = getComputedStyle(box);
+        cachedPadY = Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom);
+      }
+      return cachedPadY;
+    };
     const measure = () => {
-      const box = host.closest<HTMLElement>('.el-text');
       if (!box || !host.parentElement) return 0;
-      const style = getComputedStyle(box);
-      return host.parentElement.offsetHeight + Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom);
+      return host.parentElement.offsetHeight + padY();
     };
     editorState.measureEditing = measure;
     // While typing, the box follows its text: fitted again after each change, and its height reported as it grows.
-    const changed = () => {
+    let lastHeight = -1;
+    const changed = (fromResize = false) => {
+      if (fromResize && host.parentElement && host.parentElement.offsetHeight === lastHeight) return;
       onChanged?.();
-      editorState.editingHeight = measure();
+      const innerHeight = host.parentElement?.offsetHeight ?? 0;
+      lastHeight = innerHeight;
+      const measured = box ? innerHeight + padY() : 0;
+      if (editorState.editingHeight !== measured) editorState.editingHeight = measured;
     };
-    editor.on('update', changed);
-    const watcher = new ResizeObserver(changed);
+    editor.on('update', () => changed(false));
+    const watcher = new ResizeObserver(() => changed(true));
     if (host.parentElement) watcher.observe(host.parentElement);
     editorState.attachEditor(editor, TYPING_ORIGIN);
-    changed();
+    changed(false);
     return () => {
       watcher.disconnect();
       // When typing moves straight on to another box, that box may already have taken over.

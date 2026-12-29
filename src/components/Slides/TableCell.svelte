@@ -2,7 +2,7 @@
   /** One cell of a table: its fill and its text, which shrinks to stay inside the cell. */
   import type * as Y from 'yjs';
   import type { SlidesEditorState } from '../../lib/slides/editorState.svelte';
-  import { MIN_FIT, fitText, roomInside } from '../../lib/slides/fitText';
+  import { CELL_PAD_Y, MIN_FIT, cancelFit, clearFit, fitText, scheduleFit } from '../../lib/slides/fitText';
   import RichText from './RichText.svelte';
   import TextEditor from './TextEditor.svelte';
 
@@ -22,19 +22,32 @@
     /** Picked together with other cells. */
     picked?: boolean;
     editorState?: SlidesEditorState;
+    defer?: boolean;
   }
-  let { cell, fragment, fill, color, bold, width, height, area, valign, editing, picked = false, editorState }: Props = $props();
+  let { cell, fragment, fill, color, bold, width, height, area, valign, editing, picked = false, editorState, defer = false }: Props = $props();
 
   let box: HTMLElement | undefined = $state();
   let inner: HTMLElement | undefined = $state();
 
-  function fit(): void {
-    if (box && inner) fitText(box, inner, roomInside(box), MIN_FIT.cell);
+  function fitBatched(): void {
+    if (!box || !inner) return;
+    if (!fragment) clearFit(box);
+    else scheduleFit(box, inner, height - CELL_PAD_Y * 2, MIN_FIT.cell);
+  }
+
+  function fitNow(): void {
+    if (!box || !inner) return;
+    if (!fragment) clearFit(box);
+    else fitText(box, inner, height - CELL_PAD_Y * 2, MIN_FIT.cell);
   }
 
   $effect(() => {
     void [width, height, bold, editing, fragment];
-    fit();
+    const target = box;
+    fitBatched();
+    return () => {
+      if (target) cancelFit(target);
+    };
   });
 </script>
 
@@ -52,9 +65,9 @@
 >
   <div class="el-text-inner" bind:this={inner}>
     {#if fragment && editing && editorState}
-      <TextEditor {fragment} {editorState} onChanged={fit} />
+      <TextEditor {fragment} {editorState} onChanged={fitNow} />
     {:else if fragment}
-      <RichText {fragment} onDrawn={fit} />
+      <RichText {fragment} onDrawn={fitBatched} {defer} />
     {/if}
   </div>
 </div>

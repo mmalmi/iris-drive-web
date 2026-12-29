@@ -6,7 +6,7 @@
   import { resolveColour, textStyle, type Palette, type Theme } from '../../lib/slides/themes';
   import type { SlidesEditorState } from '../../lib/slides/editorState.svelte';
   import { fontSizeCss } from '../../lib/slides/richText';
-  import { ELLIPSE_INSET, MIN_FIT, TEXT_PAD_Y, clearFit, fitText, roomInside } from '../../lib/slides/fitText';
+  import { ELLIPSE_INSET, MIN_FIT, TEXT_PAD_Y, cancelFit, clearFit, fitText, scheduleFit } from '../../lib/slides/fitText';
   import RichText from './RichText.svelte';
   import TextEditor from './TextEditor.svelte';
   import TableView from './TableView.svelte';
@@ -19,25 +19,38 @@
     urls: Map<string, string>;
     /** Present only on the canvas: shows hints in empty boxes and hosts the text editor. */
     editorState?: SlidesEditorState;
-    /** Goes up when the deck changes, so emptiness is looked at again. */
-    revision?: number;
     /** While presenting a slide that builds: how many of this box's points are shown. All when undefined. */
     reveal?: number;
+    /** Coalesce live text redraws onto animation frames (thumbnails). */
+    defer?: boolean;
+    /** Defer offscreen image decoding and loading (thumbnails / stacks). */
+    lazyImages?: boolean;
   }
-  let { element, theme, palette, layout, urls, editorState, revision = 0, reveal }: Props = $props();
+  let { element, theme, palette, layout, urls, editorState, reveal, defer = false, lazyImages = false }: Props = $props();
 
   let editing = $derived(!!editorState && editorState.editingId === element.id);
   let style = $derived(textStyle(element, theme, layout));
   let fill = $derived(element.type === 'shape' ? resolveColour(element.fill, palette, palette.accent) : null);
   let stroke = $derived(resolveColour(element.stroke, palette, element.type === 'line' ? palette.text : null));
   let strokeWidth = $derived(element.strokeWidth ?? (element.type === 'line' ? 4 : 3));
-  let empty = $derived.by(() => {
-    void revision;
-    return !!editorState && richTextIsEmpty(element.content);
+
+  // Only non-editing placeholder text boxes on the main canvas need to watch emptiness for hints.
+  let needsHint = $derived(!!editorState?.canEdit && !editing && element.type === 'text' && !!element.role && !!element.content);
+  let contentTick = $state(0);
+  $effect(() => {
+    if (!needsHint || !element.content) return;
+    const fragment = element.content;
+    const onChange = () => {
+      contentTick += 1;
+    };
+    fragment.observeDeep(onChange);
+    return () => fragment.unobserveDeep(onChange);
   });
-  let hint = $derived(
-    editorState?.canEdit && empty && !editing && element.type === 'text' ? placeholderFor(element.role) : '',
-  );
+  let hint = $derived.by(() => {
+    if (!needsHint) return '';
+    void contentTick;
+    return richTextIsEmpty(element.content) ? placeholderFor(element.role) : '';
+  });
 
   // A line is its frame read as a vector; it is drawn inside the upright box around it.
   let line = $derived.by(() => {
@@ -72,21 +85,45 @@
   let textBox: HTMLElement | undefined = $state();
   let textInner: HTMLElement | undefined = $state();
   // Text in an ellipse keeps to the rectangle that fits inside the curve.
+  let padY = $derived(element.shape === 'ellipse' ? Math.max(8, element.h * ELLIPSE_INSET) : TEXT_PAD_Y);
   let ellipsePadding = $derived(element.shape === 'ellipse'
-    ? `${Math.max(8, element.h * ELLIPSE_INSET)}px ${Math.max(12, element.w * ELLIPSE_INSET)}px`
+    ? `${padY}px ${Math.max(12, element.w * ELLIPSE_INSET)}px`
     : undefined);
 
-  function fit(): void {
+  function fitParams(): { available: number; floor: number } | null {
+    if (element.type === 'shape') return { available: element.h - padY * 2, floor: MIN_FIT.shape };
+    if (autofit && element.role) return { available: element.h - TEXT_PAD_Y * 2, floor: MIN_FIT[element.role] };
+    return null;
+  }
+
+  function fitBatched(): void {
     if (!textBox || !textInner) return;
-    if (element.type === 'shape') fitText(textBox, textInner, roomInside(textBox), MIN_FIT.shape);
-    else if (autofit && element.role) fitText(textBox, textInner, element.h - TEXT_PAD_Y * 2, MIN_FIT[element.role]);
+    const params = fitParams();
+    if (params) scheduleFit(textBox, textInner, params.available, params.floor);
     else clearFit(textBox);
   }
 
+  function fitNow(): void {
+    if (!textBox || !textInner) return;
+    const params = fitParams();
+    if (params) fitText(textBox, textInner, params.available, params.floor);
+    else clearFit(textBox);
+  }
+
+  // Primitive key: moving an element (x, y) does not alter layout and must not refit text.
+  let fitKey = $derived(
+    autofit
+      ? `${element.w}|${element.h}|${element.shape ?? ''}|${style.fontSize}|${style.fontFamily}|${style.fontWeight}|${style.lineHeight}|${editing ? 1 : 0}|${hint}`
+      : '',
+  );
+
   $effect(() => {
-    // Anything that changes how the text is laid out calls for fitting it again.
-    void [element.w, element.h, element.shape, style.fontSize, style.fontFamily, style.fontWeight, style.lineHeight, autofit, editing, hint];
-    fit();
+    void fitKey;
+    const box = textBox;
+    fitBatched();
+    return () => {
+      if (box) cancelFit(box);
+    };
   });
 
   let imageUrl = $derived(element.type === 'image' && element.src ? urls.get(element.src) : undefined);
@@ -139,6 +176,8 @@
             src={imageUrl}
             alt=""
             draggable="false"
+            decoding="async"
+            loading={lazyImages ? 'lazy' : undefined}
             style:left="{-crop[0] / (1 - crop[0] - crop[2]) * 100}%"
             style:top="{-crop[1] / (1 - crop[1] - crop[3]) * 100}%"
             style:width="{100 / (1 - crop[0] - crop[2])}%"
@@ -146,7 +185,7 @@
           />
         </div>
       {:else if imageUrl}
-        <img class="el-image" src={imageUrl} alt={element.alt ?? ''} draggable="false" />
+        <img class="el-image" src={imageUrl} alt={element.alt ?? ''} draggable="false" decoding="async" loading={lazyImages ? 'lazy' : undefined} />
       {:else}
         <div class="el-image el-image-missing"></div>
       {/if}
@@ -158,7 +197,7 @@
         style:line-height={style.lineHeight}
         style:text-align={style.align}
       >
-        <TableView {element} {palette} {style} {editorState} />
+        <TableView {element} {palette} {style} {editorState} {defer} />
       </div>
     {:else}
       {#if element.type === 'shape'}
@@ -185,11 +224,11 @@
         >
           <div class="el-text-inner" bind:this={textInner}>
             {#if editing && editorState}
-              <TextEditor fragment={element.content} {editorState} onChanged={fit} />
+              <TextEditor fragment={element.content} {editorState} onChanged={fitNow} />
             {:else if hint}
               <div class="slide-text el-hint"><p>{hint}</p></div>
             {:else}
-              <RichText fragment={element.content} onDrawn={fit} {reveal} />
+              <RichText fragment={element.content} onDrawn={fitBatched} {reveal} {defer} />
             {/if}
           </div>
         </div>

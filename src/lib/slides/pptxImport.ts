@@ -67,10 +67,17 @@ export interface PptxImportResult {
   skipped: string[];
 }
 
+interface PlaceholderIndex {
+  byIdx: Map<string, Element>;
+  byType: Map<string, Element>;
+  byFamily: Map<string, Element>;
+}
+
 interface Part {
   path: string;
   root: Element;
   rels: ReturnType<typeof relsOf>;
+  placeholders?: PlaceholderIndex;
 }
 
 interface Scale {
@@ -160,17 +167,32 @@ function family(type: string): string {
   return type;
 }
 
+function placeholderIndex(source: Part): PlaceholderIndex {
+  if (source.placeholders) return source.placeholders;
+  const byIdx = new Map<string, Element>();
+  const byType = new Map<string, Element>();
+  const byFamily = new Map<string, Element>();
+  for (const shape of all(kid(source.root, 'cSld', 'spTree'), 'sp')) {
+    const ph = placeholderOf(shape);
+    if (!ph) continue;
+    if (ph.idx !== null && !byIdx.has(ph.idx)) byIdx.set(ph.idx, shape);
+    if (!byType.has(ph.type)) byType.set(ph.type, shape);
+    const fam = family(ph.type);
+    if (!byFamily.has(fam)) byFamily.set(fam, shape);
+  }
+  source.placeholders = { byIdx, byType, byFamily };
+  return source.placeholders;
+}
+
 /** The shape standing for a placeholder in a layout or master: by its number first, then by its kind. */
 function findPlaceholder(source: Part | null, wanted: Placeholder, byNumber: boolean): Element | null {
   if (!source) return null;
-  const shapes = all(kid(source.root, 'cSld', 'spTree'), 'sp');
-  const withPh = shapes.map(shape => ({ shape, ph: placeholderOf(shape) })).filter(entry => entry.ph);
+  const index = placeholderIndex(source);
   if (byNumber && wanted.idx !== null) {
-    const same = withPh.find(entry => entry.ph!.idx === wanted.idx);
-    if (same) return same.shape;
+    const same = index.byIdx.get(wanted.idx);
+    if (same) return same;
   }
-  return withPh.find(entry => entry.ph!.type === wanted.type)?.shape
-    ?? withPh.find(entry => family(entry.ph!.type) === family(wanted.type))?.shape ?? null;
+  return index.byType.get(wanted.type) ?? index.byFamily.get(family(wanted.type)) ?? null;
 }
 
 /** The shape itself, then what it inherits from: the layout's placeholder, then the master's. */
@@ -619,12 +641,14 @@ function backgroundOf(parts: Array<Part | null>, context: SlideContext): { colou
 function notesOf(files: Files, slide: Part): string {
   const notes = part(files, relOfType(slide.rels, 'notesSlide'));
   if (!notes) return '';
-  const body = all(notes.root, 'sp').find(shape => placeholderOf(shape)?.type === 'body');
+  const body = kids(kid(notes.root, 'cSld', 'spTree'), 'sp').find(shape => placeholderOf(shape)?.type === 'body')
+    ?? all(notes.root, 'sp').find(shape => placeholderOf(shape)?.type === 'body');
   return kids(kid(body, 'txBody'), 'p').map(p => all(p, 't').map(t => t.textContent ?? '').join('')).join('\n').trim();
 }
 
 function transitionOf(slide: Part): Transition | undefined {
-  const transition = all(slide.root, 'transition')[0];
+  const transition = kid(slide.root, 'transition')
+    ?? (kid(slide.root, 'AlternateContent') ? all(slide.root, 'transition')[0] : undefined);
   const kind = kids(transition)[0]?.localName;
   if (!kind) return undefined;
   return kind === 'fade' || kind === 'dissolve' ? 'fade' : 'slide';
@@ -696,6 +720,24 @@ export async function importPptx(source: Uint8Array | Blob, target: PptxImportTa
     .filter((path): path is string => !!path && Object.hasOwn(files, path))
     .slice(0, MAX_PPTX_SLIDES);
 
+  const partCache = new Map<string, Part | null>();
+  const cachedPart = (path: string | null): Part | null => {
+    if (!path) return null;
+    if (partCache.has(path)) return partCache.get(path)!;
+    const loaded = part(files, path);
+    partCache.set(path, loaded);
+    return loaded;
+  };
+  const themeCache = new Map<string, ThemeInfo>();
+  const cachedTheme = (path: string | null): ThemeInfo => {
+    const key = path ?? '';
+    const existing = themeCache.get(key);
+    if (existing) return existing;
+    const loaded = readTheme(path ? readXml(files, path) : null);
+    themeCache.set(key, loaded);
+    return loaded;
+  };
+
   const media = new Set<string>();
   const skipped = new Map<string, number>();
   const unsupportedMotion: number[] = [];
@@ -704,9 +746,9 @@ export async function importPptx(source: Uint8Array | Blob, target: PptxImportTa
   let firstBackground: string | null = null;
   for (const path of slidePaths) {
     const slide = part(files, path)!;
-    const layout = part(files, relOfType(slide.rels, 'slideLayout'));
-    const master = layout ? part(files, relOfType(layout.rels, 'slideMaster')) : null;
-    const theme = readTheme(master ? readXml(files, relOfType(master.rels, 'theme') ?? '') : null);
+    const layout = cachedPart(relOfType(slide.rels, 'slideLayout'));
+    const master = layout ? cachedPart(relOfType(layout.rels, 'slideMaster')) : null;
+    const theme = cachedTheme(master ? relOfType(master.rels, 'theme') : null);
     firstTheme ??= theme;
     const map: Record<string, string> = Object.assign(Object.create(null), DEFAULT_COLOUR_MAP);
     for (const attribute of kid(master?.root, 'clrMap')?.attributes ?? []) {
@@ -762,17 +804,17 @@ export async function importPptx(source: Uint8Array | Blob, target: PptxImportTa
       // A first slide another visit made, arriving later, is to go too (see editorState.svelte.ts).
       deck.meta.set('seedless', true);
     }
-    let after = deck.slideIds().at(-1) ?? null;
-    for (const plan of plans) {
-      const id = deck.addSlide('blank', [], after, plan.background);
-      firstId ??= id;
-      after = id;
+    const after = deck.slideIds().at(-1) ?? null;
+    const keys = deck.slideKeysAfter(after, plans.length);
+    for (let index = 0; index < plans.length; index += 1) {
+      const plan = plans[index]!;
       const elements = plan.elements.flatMap((element) => {
         if (element.type !== 'image') return [element];
         const src = element.src ? stored.get(element.src) : undefined;
         return src ? [{ ...element, src }] : [];
       });
-      deck.addElements(id, elements);
+      const id = deck.addSlide('blank', elements, after, plan.background, null, keys[index]);
+      firstId ??= id;
       if (plan.notes) deck.setNotes(id, plan.notes);
       if (plan.transition) deck.setSlideMotion([id], { transition: plan.transition });
     }

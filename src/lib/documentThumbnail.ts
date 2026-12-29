@@ -176,10 +176,11 @@ async function firstSlide(doc: Y.Doc, cid: CID, signal: AbortSignal): Promise<Bl
   const { Deck, SLIDE_WIDTH } = await import('./slides/model');
   const { themeById } = await import('./slides/themes');
   const { snapshotPng } = await import('./slides/snapshot');
+  const { flushFits } = await import('./slides/fitText');
   const { default: SlideView } = await import('../components/Slides/SlideView.svelte');
   const { flushSync, mount, unmount } = await import('svelte');
   const deck = new Deck(doc);
-  const slide = deck.readSlides()[0];
+  const slide = deck.readFirstSlide();
   if (!slide) throw new Error('No slides');
   const urls = new Map<string, string>();
   const images = new Set(slide.elements.flatMap(el => el.type === 'image' && el.src ? [el.src] : []));
@@ -205,6 +206,7 @@ async function firstSlide(doc: Y.Doc, cid: CID, signal: AbortSignal): Promise<Bl
   const view = mount(SlideView, { target: holder, props: { slide, theme: themeById(deck.theme), urls, width: WIDTH } });
   try {
     flushSync();
+    flushFits();
     return await snapshotPng(holder.querySelector<HTMLElement>('.slide-surface')!, { scale: WIDTH / SLIDE_WIDTH, signal });
   } finally {
     await unmount(view);

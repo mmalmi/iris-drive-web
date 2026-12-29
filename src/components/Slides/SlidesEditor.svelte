@@ -7,8 +7,6 @@
    */
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import * as Y from 'yjs';
-  import SharedCommentThreads from '../Comments/SharedCommentThreads.svelte';
-  import SidePanel from '../Sheets/SidePanel.svelte';
   import { sharedCommentSpace } from '../../drive/sharedComments';
   import type { CommentAnchor } from '../../drive/guestCommentProtocol';
   import DocumentHeader from '../Viewer/DocumentHeader.svelte';
@@ -17,14 +15,12 @@
   import { LOCAL_ORIGIN } from '../../lib/slides/model';
   import { createClipboard, eventPlace } from './clipboardEvents';
   import type { Point } from '../../lib/slides/geometry';
-  import Canvas from './Canvas.svelte';
+  import Canvas, { loadOverlay } from './Canvas.svelte';
   import SlideStrip from './SlideStrip.svelte';
-  import Toolbar from './Toolbar.svelte';
   import NotesBox from './NotesBox.svelte';
   import { loadTextEditor } from './TextEditor.svelte';
   import SlideStack from './SlideStack.svelte';
   import Popover from './Popover.svelte';
-  import DocumentLinkMenu from '../Viewer/DocumentLinkMenu.svelte';
   import { isPresenterWindow, presenterUrl } from '../../lib/slides/presentSync';
   import { stretchCells } from '../../lib/slides/tableEditing';
   import { readSiblingFile, takeImportRequest } from '../../lib/fileImports';
@@ -75,7 +71,7 @@
   /** Someone who may only view reads the speaker notes once they ask for them. */
   let viewerNotesShown = $state(false);
   let deckHasNotes = $derived.by(() => {
-    void shown?.revision;
+    void shown?.notesRevision;
     return !!shown?.slides.some(slide => slide.notes?.length);
   });
   /** The field for a link's address is open, for the words chosen in the box being typed in. */
@@ -84,10 +80,33 @@
   $effect(() => {
     if (!editorState?.textEditor) linkEditing = false;
   });
-  // The text editor (tiptap) is only for someone who may change the deck: it
-  // loads beside the deck for them, and never for someone who only looks.
+
+  // The toolbar, selection overlay and text editor (tiptap) are only for
+  // someone who may change the deck: they load in parallel beside the deck for
+  // editors, and never for read-only viewers or the presenter's window.
+  type ToolbarType = typeof import('./Toolbar.svelte').default;
+  let ToolbarComponent = $state.raw<ToolbarType | null>(null);
+  let toolbarLoading: Promise<ToolbarType> | null = null;
+  function loadToolbar(): Promise<ToolbarType> {
+    toolbarLoading ??= import('./Toolbar.svelte').then(
+      mod => (ToolbarComponent = mod.default),
+      (error: unknown) => {
+        toolbarLoading = null;
+        throw error;
+      },
+    );
+    return toolbarLoading;
+  }
+
+  /** This window was opened beside a presentation, for the one presenting. */
+  const presenterWindow = isPresenterWindow(window.location.hash);
+
   $effect(() => {
-    if (drive.canEdit) loadTextEditor().catch(() => undefined);
+    if (drive.canEdit && !presenterWindow) {
+      loadTextEditor().catch(() => undefined);
+      loadToolbar().catch(() => undefined);
+      loadOverlay().catch(() => undefined);
+    }
   });
 
   // Presenting, the presenter's window and printing are loaded apart from the editor, so a deck opens light.
@@ -99,8 +118,6 @@
   const presentViewLoaded = () => (presentView ??= loadPresentView());
   let urls = $derived(drive.attachmentUrls);
 
-  /** This window was opened beside a presentation, for the one presenting. */
-  const presenterWindow = isPresenterWindow(window.location.hash);
   let printing = $state(false);
   let moreOpen = $state(false);
   let moreButton: HTMLElement | undefined = $state();
@@ -112,9 +129,15 @@
   onMount(() => {
     void (async () => {
       if (!await drive.open()) return;
-      // Typing works from the first key: the deck is shown once its editor is
-      // here, or without it when it cannot be had.
-      if (drive.canEdit) await loadTextEditor().catch(() => undefined);
+      // Typing and editing controls work from the first frame: fetched in
+      // parallel with opening the deck for editors, never for viewers or presenter windows.
+      if (drive.canEdit && !presenterWindow) {
+        await Promise.all([
+          loadTextEditor().catch(() => undefined),
+          loadToolbar().catch(() => undefined),
+          loadOverlay().catch(() => undefined),
+        ]);
+      }
       const created = new SlidesEditorState(drive.ydoc, {
         addAttachment: file => drive.addAttachment(file),
         canEdit: () => drive.canEdit,
@@ -556,7 +579,7 @@
     </div>
   {:else if presenterWindow}
     {#await import('./PresenterView.svelte') then { default: PresenterView }}
-      <PresenterView slides={editorState.slides} theme={editorState.theme} {urls} title={drive.title} revision={editorState.revision} />
+      <PresenterView slides={editorState.slides} theme={editorState.theme} {urls} title={drive.title} revision={editorState.notesRevision} />
     {/await}
   {:else}
     {@const view = versionState ?? editorState}
@@ -564,8 +587,8 @@
       {#await import('../Viewer/VersionBar.svelte') then { default: VersionBar }}
         <VersionBar {drive} onrestore={restoreVersion} />
       {/await}
-    {:else if canEdit}
-      <Toolbar {editorState} onPickImage={() => imageInput?.click()} onLink={() => (linkEditing = true)} />
+    {:else if canEdit && ToolbarComponent}
+      <ToolbarComponent {editorState} onPickImage={() => imageInput?.click()} onLink={() => (linkEditing = true)} />
     {/if}
     {#if versionState}
       <!-- What is said about the deck is not about the version shown. -->
@@ -626,7 +649,9 @@
           </div>
         {/key}
         {#if view.textEditor && workspace}
-          <DocumentLinkMenu editor={view.textEditor} page={workspace} bind:editing={linkEditing} />
+          {#await import('../Viewer/DocumentLinkMenu.svelte') then { default: DocumentLinkMenu }}
+            <DocumentLinkMenu editor={view.textEditor} page={workspace} bind:editing={linkEditing} />
+          {/await}
         {/if}
       </div>
     {/if}
@@ -639,7 +664,9 @@
     </div>
 
     {#if commentsOpen && $sharedCommentSpace && !versionState && !editorState.presenting}
-      <SidePanel title="Comments" onclose={() => commentsOpen = false}><SharedCommentThreads getAnchor={commentAnchor} goTo={goToComment} /></SidePanel>
+      {#await Promise.all([import('../Sheets/SidePanel.svelte'), import('../Comments/SharedCommentThreads.svelte')]) then [{ default: SidePanel }, { default: SharedCommentThreads }]}
+        <SidePanel title="Comments" onclose={() => commentsOpen = false}><SharedCommentThreads getAnchor={commentAnchor} goTo={goToComment} /></SidePanel>
+      {/await}
     {/if}
     {#if editorState.presenting}
       {#await presentViewLoaded() then { default: PresentView }}

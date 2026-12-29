@@ -182,6 +182,7 @@ const WRITABLE_KEYS = [
   'type', 'z', 'x', 'y', 'w', 'h', 'rot', 'appearOn', 'role', 'fontSize', 'color', 'align', 'valign',
   'shape', 'fill', 'stroke', 'strokeWidth', 'arrow', 'src', 'header', 'alt', 'crop',
 ] as const;
+const WRITABLE_KEY_SET: ReadonlySet<string> = new Set(WRITABLE_KEYS);
 
 export function newId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(8));
@@ -250,25 +251,34 @@ function readElement(id: string, map: unknown): SlideElement | null {
     if (!table) return null;
     element.table = table;
   }
-  const optional: ElementProps = {
-    appearOn: readAppearOn(map.get('appearOn')),
-    role: oneOf<TextRole>(map.get('role'), ROLES),
-    fontSize: positive(map.get('fontSize')),
-    color: text(map.get('color')),
-    align: oneOf<TextAlign>(map.get('align'), ALIGNS),
-    valign: oneOf<VerticalAlign>(map.get('valign'), VALIGNS),
-    shape: type === 'shape' ? oneOf<ShapeKind>(map.get('shape'), SHAPES) ?? 'rect' : undefined,
-    fill: text(map.get('fill')),
-    stroke: text(map.get('stroke')),
-    strokeWidth: positive(map.get('strokeWidth')),
-    arrow: map.get('arrow') === true ? true : undefined,
-    header: type === 'table' && map.get('header') === true ? true : undefined,
-    src: text(map.get('src')),
-    alt: type === 'image' ? altText(map.get('alt')) : undefined,
-    crop: type === 'image' ? readCrop(map.get('crop')) : undefined,
-  };
-  for (const [key, value] of Object.entries(optional)) {
-    if (value !== undefined) (element as unknown as Record<string, unknown>)[key] = value;
+  const appearOn = readAppearOn(map.get('appearOn'));
+  if (appearOn !== undefined) element.appearOn = appearOn;
+  const role = oneOf<TextRole>(map.get('role'), ROLES);
+  if (role !== undefined) element.role = role;
+  const fontSize = positive(map.get('fontSize'));
+  if (fontSize !== undefined) element.fontSize = fontSize;
+  const color = text(map.get('color'));
+  if (color !== undefined) element.color = color;
+  const align = oneOf<TextAlign>(map.get('align'), ALIGNS);
+  if (align !== undefined) element.align = align;
+  const valign = oneOf<VerticalAlign>(map.get('valign'), VALIGNS);
+  if (valign !== undefined) element.valign = valign;
+  if (type === 'shape') element.shape = oneOf<ShapeKind>(map.get('shape'), SHAPES) ?? 'rect';
+  const fill = text(map.get('fill'));
+  if (fill !== undefined) element.fill = fill;
+  const stroke = text(map.get('stroke'));
+  if (stroke !== undefined) element.stroke = stroke;
+  const strokeWidth = positive(map.get('strokeWidth'));
+  if (strokeWidth !== undefined) element.strokeWidth = strokeWidth;
+  if (map.get('arrow') === true) element.arrow = true;
+  if (type === 'table' && map.get('header') === true) element.header = true;
+  const src = text(map.get('src'));
+  if (src !== undefined) element.src = src;
+  if (type === 'image') {
+    const alt = altText(map.get('alt'));
+    if (alt !== undefined) element.alt = alt;
+    const crop = readCrop(map.get('crop'));
+    if (crop !== undefined) element.crop = crop;
   }
   return element;
 }
@@ -348,6 +358,28 @@ export class Deck {
     });
   }
 
+  /** Slide ids and position keys in deck order, without reading elements or tables. */
+  #readSlidePositions(): Array<{ id: string; pos: string }> {
+    const positions: Array<{ id: string; pos: string }> = [];
+    for (const [id, map] of this.slides) {
+      if (map instanceof Y.Map) positions.push({ id, pos: readKey(map.get('pos')) });
+    }
+    return positions.sort(comparePositions);
+  }
+
+  /** Highest element z key on a slide, without reading elements or tables. */
+  #maxElementZ(slideId: string): string | undefined {
+    const elements = this.#elements(slideId);
+    if (!elements || elements.size === 0) return undefined;
+    let top: { pos: string; id: string } | null = null;
+    for (const [id, value] of elements) {
+      if (!(value instanceof Y.Map)) continue;
+      const candidate = { pos: readKey(value.get('z')), id };
+      if (!top || comparePositions(candidate, top) > 0) top = candidate;
+    }
+    return top?.pos;
+  }
+
   /** Slides in deck order. */
   readSlides(): Slide[] {
     const slides: Slide[] = [];
@@ -358,8 +390,19 @@ export class Deck {
     return slides.sort(comparePositions);
   }
 
+  /** Only the first slide in deck order, without reading the rest. */
+  readFirstSlide(): Slide | null {
+    let first: { id: string; pos: string; map: Y.Map<unknown> } | null = null;
+    for (const [id, map] of this.slides) {
+      if (!(map instanceof Y.Map)) continue;
+      const pos = readKey(map.get('pos'));
+      if (!first || comparePositions({ id, pos }, first) < 0) first = { id, pos, map };
+    }
+    return first ? readSlide(first.id, first.map) : null;
+  }
+
   slideIds(): string[] {
-    return this.readSlides().map(slide => slide.id);
+    return this.#readSlidePositions().map(slide => slide.id);
   }
 
   readSlide(id: string): Slide | null {
@@ -383,16 +426,27 @@ export class Deck {
    * Adds a slide after `afterId` (at the end when null) and returns its id.
    * `seedBy` marks it as the slide a new deck gave itself, made by that browser.
    */
-  addSlide(layout: string, elements: ElementInit[], afterId: string | null = null, background?: string, seedBy: string | null = null): string {
+  addSlide(
+    layout: string,
+    elements: Array<ElementJson & { text?: string }>,
+    afterId: string | null = null,
+    background?: string,
+    seedBy: string | null = null,
+    pos?: string,
+  ): string {
     const id = newId();
     this.transact(() => {
-      const order = this.readSlides();
-      const index = afterId ? order.findIndex(slide => slide.id === afterId) : order.length - 1;
-      const before = index >= 0 ? order[index] : order[order.length - 1];
-      const after = index >= 0 ? order[index + 1] : undefined;
+      let slidePos = pos;
+      if (!slidePos) {
+        const order = this.#readSlidePositions();
+        const index = afterId ? order.findIndex(slide => slide.id === afterId) : order.length - 1;
+        const before = index >= 0 ? order[index] : order[order.length - 1];
+        const after = index >= 0 ? order[index + 1] : undefined;
+        slidePos = keyBetween(before?.pos, after?.pos);
+      }
       const map = new Y.Map<unknown>();
       this.slides.set(id, map);
-      map.set('pos', keyBetween(before?.pos, after?.pos));
+      map.set('pos', slidePos);
       map.set('layout', layout);
       if (background) map.set('background', background);
       if (seedBy) {
@@ -407,19 +461,32 @@ export class Deck {
     return id;
   }
 
+  /** Computes `count` position keys right after `afterId` (at the end when null), for bulk slide insertion. */
+  slideKeysAfter(afterId: string | null, count: number): string[] {
+    if (count <= 0) return [];
+    const order = this.#readSlidePositions();
+    const index = afterId ? order.findIndex(slide => slide.id === afterId) : order.length - 1;
+    const before = index >= 0 ? order[index] : order[order.length - 1];
+    const after = index >= 0 ? order[index + 1] : undefined;
+    return keysBetween(before?.pos, after?.pos, count);
+  }
+
   /** Copies slides; each copy lands right after the one it was made from. Returns the copies' ids. */
   duplicateSlides(ids: string[]): string[] {
     const copies: string[] = [];
+    const wanted = new Set(ids);
     this.transact(() => {
-      for (const sourceId of this.slideIds().filter(id => ids.includes(id))) {
-        const order = this.readSlides();
-        const index = order.findIndex(slide => slide.id === sourceId);
-        const source = order[index];
+      const order = this.#readSlidePositions();
+      const targets = order.filter(slide => wanted.has(slide.id));
+      for (const entry of targets) {
+        const index = order.findIndex(slide => slide.id === entry.id);
+        const source = this.readSlide(entry.id);
         if (!source) continue;
         const id = newId();
+        const pos = keyBetween(entry.pos, order[index + 1]?.pos);
         const map = new Y.Map<unknown>();
         this.slides.set(id, map);
-        map.set('pos', keyBetween(source.pos, order[index + 1]?.pos));
+        map.set('pos', pos);
         map.set('layout', source.layout);
         if (source.background) map.set('background', source.background);
         if (source.transition) map.set('transition', source.transition);
@@ -429,6 +496,7 @@ export class Deck {
         if (source.notes) notes.insert(0, source.notes.toString());
         map.set('elements', new Y.Map());
         for (const element of source.elements) this.#insertElement(id, elementToJson(element));
+        order.splice(index + 1, 0, { id, pos });
         copies.push(id);
       }
     });
@@ -446,14 +514,15 @@ export class Deck {
    * `beforeId` (to the end when null).
    */
   moveSlides(ids: string[], beforeId: string | null): void {
+    const idSet = new Set(ids);
     this.transact(() => {
-      const order = this.readSlides();
-      const moving = order.filter(slide => ids.includes(slide.id));
+      const order = this.#readSlidePositions();
+      const moving = order.filter(slide => idSet.has(slide.id));
       if (moving.length === 0) return;
-      const staying = order.filter(slide => !ids.includes(slide.id));
+      const staying = order.filter(slide => !idSet.has(slide.id));
       // A target that is itself moving stands for the next slide that stays.
       let targetIndex = order.findIndex(slide => slide.id === beforeId);
-      while (targetIndex >= 0 && targetIndex < order.length && ids.includes(order[targetIndex]!.id)) targetIndex += 1;
+      while (targetIndex >= 0 && targetIndex < order.length && idSet.has(order[targetIndex]!.id)) targetIndex += 1;
       const target = targetIndex >= 0 ? order[targetIndex] : undefined;
       const stayIndex = target ? staying.indexOf(target) : staying.length;
       const before = staying[stayIndex - 1];
@@ -619,7 +688,7 @@ export class Deck {
   addElements(slideId: string, inits: Array<ElementJson & { text?: string }>): string[] {
     const ids: string[] = [];
     this.transact(() => {
-      const top = this.readSlide(slideId)?.elements.at(-1)?.z;
+      const top = this.#maxElementZ(slideId);
       const keys = keysBetween(top, null, inits.length);
       inits.forEach((init, position) => {
         const id = this.#insertElement(slideId, { ...init, z: keys[position]! });
@@ -642,7 +711,7 @@ export class Deck {
         const map = elements.get(id);
         if (!map) continue;
         for (const [key, value] of Object.entries(props)) {
-          if (!(WRITABLE_KEYS as readonly string[]).includes(key) || key === 'type') continue;
+          if (!WRITABLE_KEY_SET.has(key) || key === 'type') continue;
           if (value === undefined || value === null) {
             if (map.has(key)) map.delete(key);
           } else if (key === 'crop') {
@@ -852,7 +921,9 @@ export class Deck {
   tableCell(slideId: string, elementId: string, cell: string, origin: unknown): Y.XmlFragment | null {
     const map = this.#table(slideId, elementId);
     if (!map) return null;
-    const existing = readTable(map)?.cells.get(cell)?.content;
-    return existing ?? this.ydoc.transact(() => ensureCell(map, cell), origin);
+    const cellStore = map.get('cells');
+    const existing = cellStore instanceof Y.Map ? (cellStore.get(cell) as Y.Map<unknown> | undefined)?.get('content') : undefined;
+    if (existing instanceof Y.XmlFragment) return existing;
+    return this.ydoc.transact(() => ensureCell(map, cell), origin);
   }
 }
